@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#05080d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Sentinel">
+  <title>Sentinel</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <button class="icon-btn" id="btn-history" aria-label="Conversations">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    </button>
+    <div class="brand">
+      <span class="core" id="core" aria-hidden="true"></span>
+      <span class="name">SENTINEL</span>
+      <span class="sealed">SEALED</span>
+    </div>
+    <button class="status" id="status" aria-label="System status">
+      <span class="dot" id="status-dot"></span><span id="status-text">Checking</span>
+    </button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" class="tab active" data-view="chat" aria-selected="true">Ask</button>
+    <button role="tab" class="tab" data-view="docs" aria-selected="false">Documents <span class="count" id="doc-count"></span></button>
+  </nav>
+
+  <main>
+    <section class="view active" id="view-chat">
+      <div class="messages" id="messages">
+        <div class="empty" id="empty">
+          <div class="ring"><div class="ring-inner"></div></div>
+          <h1>Ask about your documents</h1>
+          <p>Answers come from files in your vault and cite where each fact came from. Nothing leaves your network.</p>
+          <div class="suggestions" id="suggestions">
+            <button>Summarise my most recent documents</button>
+            <button>When does my car insurance renew?</button>
+            <button>What documents do I have about the house?</button>
+          </div>
+        </div>
+      </div>
+      <form class="composer" id="composer">
+        <textarea id="input" rows="1" placeholder="Ask Sentinel" autocomplete="off" enterkeyhint="send" aria-label="Message"></textarea>
+        <button type="submit" id="send" class="send" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+        </button>
+      </form>
+    </section>
+
+    <section class="view" id="view-docs">
+      <div class="docs-head">
+        <label class="upload">
+          <input type="file" id="file-input" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.log">
+          <svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
+          <span>Add documents</span>
+        </label>
+        <button class="ghost" id="btn-rescan">Rescan vault</button>
+      </div>
+      <p class="hint">PDF, Word, text and Markdown files. You can also copy files straight into the vault folder on the NAS.</p>
+      <input class="filter" id="doc-filter" type="search" placeholder="Filter documents" aria-label="Filter documents">
+      <ul class="doc-list" id="doc-list"></ul>
+    </section>
+  </main>
+
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <span>Conversations</span>
+        <button class="ghost small" id="btn-new">New</button>
+      </div>
+      <ul id="conv-list" class="conv-list"></ul>
+    </div>
+  </aside>
+
+  <dialog id="source-dialog">
+    <div class="dialog-body">
+      <div class="dialog-title" id="source-title"></div>
+      <pre id="source-text"></pre>
+      <div class="dialog-actions">
+        <a id="source-open" class="ghost" target="_blank" rel="noopener">Open file</a>
+        <button class="ghost" id="source-close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="status-dialog">
+    <div class="dialog-body">
+      <div class="dialog-title">System status</div>
+      <dl id="status-list" class="status-list"></dl>
+      <div class="dialog-actions"><button class="ghost" id="status-close">Close</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="token-dialog">
+    <form class="dialog-body" method="dialog" id="token-form">
+      <div class="dialog-title">Access token</div>
+      <p class="hint">This Sentinel asks for the access token set in its .env file. It's stored on this device only.</p>
+      <input id="token-input" type="password" autocomplete="current-password" aria-label="Access token">
+      <div class="dialog-actions"><button class="primary" type="submit">Unlock</button></div>
+    </form>
+  </dialog>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

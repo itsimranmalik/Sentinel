@@ -1,0 +1,24 @@
+# Sentinel v1. Runs on the NAS. Start with:  docker compose up -d
+services:
+  brain:
+    build: ./brain
+    image: sentinel-brain:1.0.0
+    container_name: sentinel
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VAULT_DIR: /vault
+      DATA_DIR: /data
+      PORT: 8080
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    volumes:
+      - ./vault:/vault
+      - ./data:/data
+    # Run as your NAS user so Sentinel can read the vault and write its database.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
