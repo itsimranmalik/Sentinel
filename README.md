@@ -1,159 +1,149 @@
-# Sentinel v1
+# Sentinel
 
-Sentinel is a private assistant for your own documents. You put files in a vault folder on your NAS, ask questions from your phone or computer, and get answers that cite the document and page they came from. The AI model runs on your laptop. Nothing is sent to any outside service.
+Sentinel is a private assistant for your own documents. You put files in a vault folder on your NAS, ask questions from your phone or computer, and get answers that cite the document and page they came from. The AI model runs on your laptop. Your documents never leave your network.
+
+It can also search the web through your own search engine, set reminders, listen and talk, answer on Telegram, read scanned documents, and do things to your files (compress, merge, convert) inside a sandbox, with your approval before anything new runs.
 
 ## How it fits together
 
 | Part | Runs on | Job |
 | --- | --- | --- |
-| Brain (this repo) | NAS, in Docker | Watches the vault, indexes documents, searches them, serves the app |
-| Ollama | Laptop with an NVIDIA GPU | Runs the chat model and the embedding model |
-| Web app | Phone or computer browser | Ask questions, add documents, view sources |
-| Tailscale | All three | Private network between them, nothing exposed to the internet |
+| Brain (`brain/`) | NAS, Docker | Watches the vault, indexes and searches documents, routes requests, serves the app, runs Telegram and reminders |
+| Search (SearXNG) | NAS, Docker | Your own private web search. Not published outside Docker |
+| Toolbox (`toolbox/`) | NAS, Docker | Skill Forge sandbox with no network, working on copies of files |
+| Ollama | Laptop with an NVIDIA GPU | Chat model and embedding model |
+| Voice (`voice/`) | Laptop | Whisper (listening) and Piper (speaking) |
+| Web app | Phone or computer | Ask, documents, skills, reminders |
+| Tailscale | Every device | Private network, nothing exposed to the internet |
 
-When the laptop is asleep, the app still opens and still finds matching passages by keyword. It just can't write an answer until the laptop is back. New files added while the laptop is asleep are indexed automatically once it wakes (checked every minute).
+When the laptop is asleep, the app still opens, keyword search still finds passages, reminders still fire, and files are queued for indexing until it wakes.
 
-## What's in v1
+## Features
 
-- Document vault on the NAS: PDF, Word (.docx), .txt, .md, .csv, .json and .log files, in any subfolders
-- Automatic indexing when files are added, changed or deleted; unchanged files are never processed twice
-- Hybrid search: meaning (vectors via sqlite-vec) plus exact words (SQLite full text search)
-- Streaming answers with numbered citations; tap a citation to see the passage and open the file at the right page
-- Conversation history with follow-up questions
-- Installable web app with upload, rescan, delete and re-read per document
-- Optional access token on top of Tailscale
-- Status panel showing laptop, models, documents and indexing progress
+- **Documents.** PDF, Word, text, Markdown, CSV, JSON, and photos or scans (PNG, JPG, TIFF, WebP) via OCR. Indexed automatically when added, changed or deleted.
+- **Answers with citations.** Hybrid search by meaning (sqlite-vec) and exact words (SQLite full text). Tap a citation to see the passage or open the file at that page.
+- **Web.** Ask about news, weather or prices, or paste a link to have a page summarised. Uses your own SearXNG.
+- **Reminders.** "Remind me to renew the car tax on Friday at 9am". Delivered in the app and on Telegram.
+- **Voice.** Microphone in the app, voice notes on Telegram, and optional spoken answers.
+- **Telegram.** Text and voice notes, only from chat IDs you allow.
+- **Skill Forge.** "Compress the insurance PDF", "merge these two", "convert Boiler.docx to PDF". Built in skills run straight away; new skills Sentinel writes itself wait for your approval.
 
-Planned for later phases: voice (Whisper and Piper on the laptop), Telegram, web search through SearXNG, and the Skill Forge.
+### How requests are routed
+
+Clear cases are recognised without AI: `/web ...`, `/docs ...`, `/do ...`, "remind me ...", or a message containing a link. Anything else is classified by the local model into documents (the default), web, or forge.
+
+### Privacy rules built into the code
+
+- Web searches send only your question. Document text is never added to a search, and web pages are never added to the vault index.
+- Web pages and search results are treated as untrusted data in prompts.
+- Links to private or local addresses (your home network, Tailscale, localhost) are refused.
+- The Skill Forge sandbox sits on a Docker network marked internal, so it has no route to the internet or your home network. It runs read only, with no Linux capabilities, limited memory and processes, and only sees copies of the files for each job.
+- Every skill drafted, approved, rejected or run is written to the audit log (Skills tab).
 
 ## Setup
 
-You need: the laptop with Ollama, a NAS that runs Docker with SSH on, and Tailscale on the laptop, NAS and phone. Allow about an hour, mostly downloads.
+You need the laptop with Ollama, a NAS that runs Docker with SSH on, and Tailscale on the laptop, NAS and phone. The full step by step guide for non technical readers is the Sentinel setup guide; the short version is below.
 
-### 1. Tailscale
+### 1. Laptop
 
-Install Tailscale on the laptop, the phone and the NAS, signed in to the same account. In the Tailscale admin page, note the laptop's address and the NAS's address (both start with 100).
+```
+ollama pull llama3.1:8b
+ollama pull nomic-embed-text
+```
 
-### 2. Laptop: Ollama and models
+Set the Windows environment variable `OLLAMA_HOST` to `0.0.0.0`, restart Ollama, and allow the port from Tailscale only (PowerShell as administrator):
 
-1. Install Ollama from https://ollama.com/download
-2. In PowerShell:
+```
+New-NetFirewallRule -DisplayName "Ollama Tailscale" -Direction Inbound -Protocol TCP -LocalPort 11434 -RemoteAddress 100.64.0.0/10 -Action Allow
+```
 
-   ```
-   ollama pull llama3.1:8b
-   ollama pull nomic-embed-text
-   ```
+Set the laptop never to sleep when plugged in. For voice, follow `voice/README.md`.
 
-3. Let the NAS reach Ollama. In Windows, open "Edit environment variables for your account", add `OLLAMA_HOST` with value `0.0.0.0`, then quit Ollama from the system tray and start it again.
-4. Allow the port from Tailscale only. PowerShell as administrator:
+### 2. NAS
 
-   ```
-   New-NetFirewallRule -DisplayName "Ollama Tailscale" -Direction Inbound -Protocol TCP -LocalPort 11434 -RemoteAddress 100.64.0.0/10 -Action Allow
-   ```
+```
+git clone https://github.com/itsimranmalik/Sentinel.git /volume1/docker/sentinel
+cd /volume1/docker/sentinel
+cp .env.example .env
+id
+openssl rand -hex 32
+nano .env
+```
 
-5. Set the laptop never to sleep when plugged in (Settings, System, Power).
-
-Check: on the phone with Tailscale on, open `http://<laptop address>:11434`. It should say "Ollama is running".
-
-### 3. NAS: start Sentinel
-
-1. Copy this whole `sentinel` folder to the NAS, for example into a shared folder so it ends up at `/volume1/docker/sentinel`. Keep the empty `vault` and `data` folders.
-2. SSH into the NAS and run:
-
-   ```
-   cd /volume1/docker/sentinel
-   cp .env.example .env
-   id
-   nano .env
-   ```
-
-3. In `.env`, set `OLLAMA_URL` to `http://<laptop address>:11434`, and set `PUID` and `PGID` to the uid and gid numbers that `id` printed. Save with Ctrl+O, Enter, Ctrl+X.
-4. Build and start (the first build takes a few minutes):
-
-   ```
-   docker compose up -d --build
-   docker compose logs -f
-   ```
-
-   You should see `Ollama online` and `Vault scan found N supported files`. Press Ctrl+C to leave the logs.
-
-If your NAS's Docker app has a "Project" or "Compose" screen, you can instead create a project pointing at this folder and start it there.
-
-### 4. Add documents and test
-
-Copy a few documents into the `vault` folder on the NAS (from File Explorer, like any shared folder), or use Add documents in the app. Then open `http://<NAS address>:8080` and ask a question only those documents can answer. The answer should show numbered sources.
-
-### 5. Phone
-
-With Tailscale on, open `http://<NAS address>:8080`. On iPhone tap Share, then Add to Home Screen. On Android tap the menu, then Add to Home screen.
-
-Optional: for HTTPS and a proper installed app with offline start, run `tailscale serve --bg 8080` on the NAS and open the `https://` address it prints instead.
-
-## Everyday use
-
-- Add documents by copying them into `vault`, or with Add documents in the app (saved into `vault/Uploads`)
-- Remove a document by deleting it from `vault`, or with the bin icon in the app
-- Rescan vault forces a full check; it's also done automatically every 30 minutes
-- Scanned PDFs (pictures of pages) have no text, so they show "No text". OCR is planned for a later phase
-
-## Updating
-
-Copy the new code over the old, keeping your `.env`, `vault` and `data` folders, then:
+Set at least `OLLAMA_URL`, `PUID`, `PGID` (from `id`) and `SEARXNG_SECRET` (from `openssl`). Then:
 
 ```
 docker compose up -d --build
+docker compose logs -f brain
 ```
+
+You should see `Ollama online` and `Vault scan found N supported files`. The first build takes a while because the toolbox includes LibreOffice.
+
+### 3. Phone
+
+With Tailscale on, open `http://<NAS address>:8080` and add it to your home screen. For the microphone, notifications and offline start, run `tailscale serve --bg 8080` on the NAS once and use the `https://` address it prints.
+
+### 4. Telegram (optional)
+
+1. In Telegram, message BotFather, send `/newbot` and copy the token into `TELEGRAM_BOT_TOKEN`.
+2. Run `docker compose up -d`, send `/start` to your bot, and it replies with your chat ID.
+3. Put that ID in `TELEGRAM_ALLOWED_CHAT_IDS` and run `docker compose up -d` again.
+
+Telegram messages pass through Telegram's servers. Keep private questions to the app.
+
+## Skill Forge
+
+Built in skills: Compress PDF, Merge PDFs, Office file to PDF, Images to PDF, Rotate PDF. Results are saved to `vault/Forge Outputs`, never over the original, and that folder isn't indexed.
+
+When no skill fits, Sentinel drafts one from the curated toolbox (Ghostscript, qpdf, Poppler, ImageMagick, pandoc, FFmpeg, LibreOffice, Tesseract). If web search is on, it looks up how first and shows the pages it used. Each step is one program with a list of arguments, never a shell command, and paths come only from placeholders. The draft appears in chat and in the Skills tab with its exact commands. Nothing runs until you tap Approve; you can reject it or later disable any skill. The rules are checked in the brain and again inside the sandbox.
+
+## Everyday use
+
+- Add documents by copying them into `vault` or with Add documents in the app (saved to `vault/Uploads`).
+- Scans and photos are read with OCR (`OCR_ENABLED`, `OCR_LANG`). Other languages need the matching tesseract language pack in `brain/Dockerfile`.
+- Rescan vault forces a full check; it also runs every 30 minutes.
+- Updating: `git pull`, then `docker compose up -d --build`.
 
 ## Troubleshooting
 
 | What you see | Likely cause | Fix |
 | --- | --- | --- |
-| Status says "Laptop offline" | Laptop asleep, Ollama closed, or OLLAMA_HOST not set | Wake the laptop, start Ollama, repeat setup step 2.3 |
-| Status says "Model missing" | A model wasn't pulled | Run the `ollama pull` commands on the laptop |
-| App won't open on the phone | Tailscale off on the phone | Turn Tailscale on |
-| Container keeps restarting | Permission problem on `data` | Check PUID and PGID match `id`, then `docker compose up -d` |
-| A document shows Error | Damaged or password protected file | Open the file on a computer to check it; remove the password and copy it in again |
-| Answers miss things you know are there | Passage threshold too strict | Raise `MAX_DISTANCE` to 0.7 in `.env`, then `docker compose up -d` |
-| Answers are slow | Model too big for the GPU | Set `CHAT_MODEL=qwen2.5:7b` in `.env` and pull it on the laptop |
+| "Laptop offline" | Laptop asleep, Ollama closed, or OLLAMA_HOST not set | Wake the laptop, start Ollama, check the firewall rule |
+| "Model missing" | A model wasn't pulled | Run the `ollama pull` commands |
+| `SEARXNG_SECRET` error on start | Secret not set | Put the output of `openssl rand -hex 32` in `.env` |
+| Web search offline | SearXNG still starting or blocked by search engines | `docker compose logs searxng`; try again in a minute |
+| Microphone button missing | Voice not set up, or page isn't HTTPS | Set `VOICE_URL`; use the `tailscale serve` address |
+| Sandbox shows network OPEN | The toolbox isn't on the internal network | Check `networks` in `docker-compose.yml` wasn't changed |
+| A skill run failed | The tool rejected the file | Open the run in the Skills tab to see the last output |
+| Container keeps restarting | Permission problem on `data` or `jobs` | Check PUID and PGID match `id` |
+| Answers miss things | Threshold too strict | Raise `MAX_DISTANCE` to 0.7 |
+| Answers are slow | Model too big for the GPU | `CHAT_MODEL=qwen2.5:7b` and pull it on the laptop |
 
-Logs: `docker compose logs --tail 200`. Health: `http://<NAS address>:8080/api/health`.
-
-## Changing the embedding model
-
-If you change `EMBED_MODEL`, every document is re-indexed automatically, because the old vectors don't match the new model.
-
-## Privacy rules
-
-- Never forward NAS or laptop ports on your router. Tailscale is the only way in.
-- Sentinel calls only the Ollama address in `.env`. It has no analytics and no cloud API keys.
-- Back up the `sentinel` folder. `vault` holds your documents and `data/sentinel.db` holds the index and conversations.
-
-## Honest expectations
-
-A local 8B model is good at finding and summarising what's in your own documents. It is weaker than large cloud models at hard reasoning, and that's the trade for keeping everything private and free.
+Logs: `docker compose logs --tail 200 brain`. Health: `http://<NAS address>:8080/api/health`.
 
 ## Design decisions
 
-- **Vanilla JavaScript app, no build step.** The brief suggested React with Vite. A single page app with no build keeps the Docker image small and the app easy to change, and loses nothing at this size.
-- **Mozilla's pdf.js for PDFs.** The brief named pdf-parse, which failed on ordinary PDFs in testing; pdf.js is the reader inside Firefox and handles far more files.
-- **Hybrid search.** Vector search catches meaning; keyword search catches exact names, numbers and registrations. Keyword search also keeps working when the laptop is off.
-- **Polling the vault.** File change events don't always arrive from network shares, so the vault is checked every 5 seconds by default (`WATCH_POLLING`).
-- **One file indexed at a time.** Keeps the NAS and the laptop GPU responsive.
+- **Plain JavaScript app, no build step**, so the image stays small and the app is easy to change.
+- **Mozilla's pdf.js for PDFs**, after pdf-parse failed on ordinary PDFs in testing.
+- **Reminders use chrono for dates**, so they work even when the laptop is off.
+- **Telegram via direct Bot API calls** with long polling: no extra library and no public webhook.
+- **Wake word ("Hey Sentinel") is not included.** It needs an always listening device and a third party licence; the microphone button and Telegram voice notes cover the same need.
 
 ## API
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | /api/health | Status of Ollama, models, documents, indexing |
-| GET | /api/documents | List documents |
-| POST | /api/documents | Upload files (multipart, field `files`) |
-| GET | /api/documents/:id/file | Open the original file |
-| POST | /api/documents/:id/reindex | Re-read one document |
-| DELETE | /api/documents/:id | Delete a document from the vault |
-| POST | /api/reindex | Rescan the vault (`?force=1` re-reads everything) |
-| GET | /api/conversations | List conversations |
-| GET | /api/conversations/:id | Messages with their sources |
-| DELETE | /api/conversations/:id | Delete a conversation |
-| POST | /api/chat | `{ message, conversationId }`, streams server sent events: `meta`, `token`, `done`, `error` |
+| GET | /api/health | Status of every part |
+| GET, POST | /api/documents | List, upload (multipart field `files`) |
+| GET | /api/documents/:id/file | Open the original |
+| POST | /api/documents/:id/reindex, /api/reindex | Re-read one, or rescan (`?force=1`) |
+| DELETE | /api/documents/:id | Delete from the vault |
+| GET, DELETE | /api/conversations[/:id] | History |
+| POST | /api/chat | `{ message, conversationId }`, server sent events: `conversation`, `route`, `status`, `meta`, `forge`, `token`, `done`, `error` |
+| POST | /api/voice/stt, /api/voice/tts | Speech to text (multipart `file`), text to speech (`{ text }`, returns WAV) |
+| GET, POST | /api/reminders | List, add (`{ text }`) |
+| POST | /api/reminders/:id/done, /cancel | Close a reminder |
+| GET | /api/forge/skills, /runs, /audit | Skill Forge state |
+| POST | /api/forge/skills/:id/approve, /reject, /disable | Owner decisions |
 
 If `ACCESS_TOKEN` is set, send it in the `x-sentinel-token` header.

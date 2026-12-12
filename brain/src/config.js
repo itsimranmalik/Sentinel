@@ -34,6 +34,32 @@ export const config = {
   accessToken: process.env.ACCESS_TOKEN || '',
 
   logLevel: process.env.LOG_LEVEL || 'info',
+  timezone: process.env.TZ || 'Europe/London',
+
+  // OCR for scanned PDFs and photos of documents (tesseract, runs on the NAS).
+  ocrEnabled: bool(process.env.OCR_ENABLED, true),
+  ocrLang: process.env.OCR_LANG || 'eng',
+
+  // Web search through your own SearXNG. Questions only, never document text, are sent out.
+  webEnabled: bool(process.env.WEB_ENABLED, true),
+  searxngUrl: (process.env.SEARXNG_URL || 'http://searxng:8080').replace(/\/+$/, ''),
+  webResults: num(process.env.WEB_RESULTS, 5),
+  webFetchChars: num(process.env.WEB_FETCH_CHARS, 12000),
+
+  // Voice service on the laptop (Whisper + Piper).
+  voiceUrl: (process.env.VOICE_URL || '').replace(/\/+$/, ''),
+
+  // Telegram. Only chat IDs listed here are answered.
+  telegramToken: process.env.TELEGRAM_BOT_TOKEN || '',
+  telegramAllowed: (process.env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  telegramVoiceReplies: bool(process.env.TELEGRAM_VOICE_REPLIES, false),
+
+  // Skill Forge: sandboxed toolbox with no network access.
+  forgeEnabled: bool(process.env.FORGE_ENABLED, true),
+  forgeUrl: (process.env.FORGE_URL || 'http://toolbox:8090').replace(/\/+$/, ''),
+  forgeJobsDir: path.resolve(process.env.FORGE_JOBS_DIR || './jobs'),
+  forgeOutputFolder: process.env.FORGE_OUTPUT_FOLDER || 'Forge Outputs',
 };
 
-export const SUPPORTED_EXT = new Set(['.pdf', '.docx', '.txt', '.md', '.markdown', '.csv', '.json', '.log']);
+export const SUPPORTED_EXT = new Set(['.pdf', '.docx', '.txt', '.md', '.markdown', '.csv', '.json', '.log', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp']);
+export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp']);

@@ -11,8 +11,13 @@ import multipart from '@fastify/multipart';
 import { config, SUPPORTED_EXT } from './config.js';
 import { db, vecEnabled } from './db.js';
 import { status as ollamaStatus } from './ollama.js';
-import { syncAll, startWatcher, enqueue, ingestState, vaultPath, isSupported } from './rag/ingest.js';
+import { syncAll, startWatcher, enqueue, ingestState, vaultPath } from './rag/ingest.js';
 import { answer } from './orchestrator.js';
+import { transcribe, speak, voiceStatus, VoiceUnavailable } from './voice.js';
+import { startTelegram } from './telegram.js';
+import { listReminders, setReminderStatus, addReminder, parseReminder, startReminderLoop, onReminderDue } from './skills/reminders.js';
+import { seedBuiltIns, listSkills, listRuns, listAudit, approveSkill, rejectSkill, disableSkill, toolboxStatus, describeResult } from './forge/index.js';
+import { audit } from './db.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = Fastify({ logger: { level: config.logLevel }, bodyLimit: 1024 * 1024 });
@@ -37,15 +42,31 @@ app.get('/api/health', async () => {
   const passages = db.prepare('SELECT COUNT(*) n FROM chunks').get().n;
   return {
     ok: true,
-    version: '1.0.0',
+    version: '2.0.0',
     ollama: await ollamaStatus(),
     documents: Object.fromEntries(counts.map((c) => [c.status, c.n])),
     passages,
     ingest: ingestState,
     vectorSearch: vecEnabled ? 'sqlite-vec' : 'javascript',
     authRequired: Boolean(config.accessToken),
+    ocr: config.ocrEnabled,
+    web: config.webEnabled ? await searxngStatus() : { enabled: false },
+    voice: await voiceStatus(),
+    telegram: { enabled: Boolean(config.telegramToken), allowedChats: config.telegramAllowed.length },
+    forge: await toolboxStatus(),
+    pendingApprovals: db.prepare(`SELECT COUNT(*) n FROM forge_runs WHERE status = 'awaiting_approval'`).get().n,
+    dueReminders: dueForApp.length,
   };
 });
+
+async function searxngStatus() {
+  try {
+    const res = await fetch(`${config.searxngUrl}/healthz`, { signal: AbortSignal.timeout(3000) });
+    return { enabled: true, online: res.ok };
+  } catch (err) {
+    return { enabled: true, online: false, error: err.cause?.code || err.message };
+  }
+}
 
 // ---------- Documents ----------
 const docById = db.prepare('SELECT * FROM documents WHERE id = ?');
@@ -138,15 +159,97 @@ app.get('/api/conversations/:id', async (req, reply) => {
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(Number(req.params.id));
   if (!conv) return reply.code(404).send({ error: 'Not found' });
   const messages = db
-    .prepare('SELECT id, role, content, sources, created_at FROM messages WHERE conversation_id = ? ORDER BY id')
+    .prepare('SELECT id, role, content, sources, extra, created_at FROM messages WHERE conversation_id = ? ORDER BY id')
     .all(conv.id)
-    .map((m) => ({ ...m, sources: m.sources ? JSON.parse(m.sources) : [] }));
+    .map((m) => ({ ...m, sources: m.sources ? JSON.parse(m.sources) : [], extra: m.extra ? JSON.parse(m.extra) : null }));
   return { conversation: conv, messages };
 });
 
 app.delete('/api/conversations/:id', async (req) => {
   db.prepare('DELETE FROM conversations WHERE id = ?').run(Number(req.params.id));
   return { ok: true };
+});
+
+// ---------- Voice ----------
+app.post('/api/voice/stt', async (req, reply) => {
+  const file = await req.file();
+  if (!file) return reply.code(400).send({ error: 'No audio' });
+  try {
+    const buf = await file.toBuffer();
+    return { text: await transcribe(buf, file.filename || 'audio.webm', file.mimetype) };
+  } catch (err) {
+    return reply.code(err instanceof VoiceUnavailable ? 503 : 500).send({ error: err.message });
+  }
+});
+
+app.post('/api/voice/tts', async (req, reply) => {
+  const text = String(req.body?.text || '').trim();
+  if (!text) return reply.code(400).send({ error: 'No text' });
+  try {
+    const wav = await speak(text);
+    return reply.header('content-type', 'audio/wav').send(wav);
+  } catch (err) {
+    return reply.code(err instanceof VoiceUnavailable ? 503 : 500).send({ error: err.message });
+  }
+});
+
+// ---------- Reminders ----------
+// Reminders that fall due while the app is open are shown there too.
+const dueForApp = [];
+onReminderDue((r) => {
+  dueForApp.push(r);
+  if (dueForApp.length > 50) dueForApp.shift();
+});
+app.get('/api/reminders', async () => ({ reminders: listReminders() }));
+app.get('/api/reminders/due', async () => ({ due: dueForApp.splice(0) }));
+app.post('/api/reminders', async (req, reply) => {
+  const parsed = parseReminder(String(req.body?.text || ''));
+  if (!parsed) return reply.code(400).send({ error: "Couldn't find a future time in that" });
+  return addReminder(parsed, 'app');
+});
+app.post('/api/reminders/:id/:action', async (req, reply) => {
+  const status = { done: 'done', cancel: 'cancelled' }[req.params.action];
+  if (!status) return reply.code(400).send({ error: 'Unknown action' });
+  setReminderStatus(Number(req.params.id), status);
+  return { ok: true };
+});
+
+// ---------- Skill Forge ----------
+app.get('/api/forge/skills', async () => ({ skills: listSkills() }));
+app.get('/api/forge/runs', async () => ({ runs: listRuns() }));
+app.get('/api/forge/audit', async () => ({ audit: listAudit() }));
+app.post('/api/forge/skills/:id/approve', async (req, reply) => {
+  try {
+    const results = await approveSkill(Number(req.params.id));
+    return { ok: true, results: results.map((r) => ({ ...r, message: describeResult(r, r.skillName) })) };
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+app.post('/api/forge/skills/:id/reject', async (req, reply) => {
+  try {
+    rejectSkill(Number(req.params.id));
+    return { ok: true };
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+app.post('/api/forge/skills/:id/disable', async (req, reply) => {
+  try {
+    disableSkill(Number(req.params.id));
+    return { ok: true };
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+app.get('/api/vault-file', async (req, reply) => {
+  // Opens a file by its vault path (used for Forge outputs, which aren't indexed).
+  const rel = String(req.query?.path || '');
+  const file = vaultPath.abs(rel);
+  if (!rel || !file.startsWith(config.vaultDir + path.sep) || !fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });
+  reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(file))}`);
+  reply.header('content-type', 'application/octet-stream');
+  return reply.send(fs.createReadStream(file));
 });
 
 // ---------- Chat (streams with server-sent events) ----------
@@ -189,5 +292,9 @@ app.log.info(s.online ? `Ollama online at ${config.ollamaUrl}` : `Ollama NOT rea
 if (s.online && !s.chatModel.installed) app.log.warn(`Chat model ${config.chatModel} is not installed. On the laptop run: ollama pull ${config.chatModel}`);
 if (s.online && !s.embedModel.installed) app.log.warn(`Embedding model ${config.embedModel} is not installed. On the laptop run: ollama pull ${config.embedModel}`);
 startWatcher();
+fs.mkdirSync(config.forgeJobsDir, { recursive: true });
+seedBuiltIns();
+startReminderLoop();
+startTelegram(app.log);
+audit('sentinel', 'started', { version: '2.0.0' });
 syncAll().then((n) => app.log.info(`Vault scan found ${n} supported files`));
-export { isSupported };

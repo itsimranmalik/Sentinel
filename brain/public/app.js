@@ -138,6 +138,8 @@ document.querySelectorAll('.tab').forEach((tab) =>
     });
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab.dataset.view}`));
     if (tab.dataset.view === 'docs') loadDocs();
+    if (tab.dataset.view === 'skills') loadSkills();
+    if (tab.dataset.view === 'reminders') loadReminders();
   }),
 );
 const drawer = $('#drawer');
@@ -186,6 +188,10 @@ async function refreshHealth() {
     core.classList.toggle('off', !h.ollama.online);
     const total = Object.values(h.documents).reduce((a, b) => a + b, 0);
     $('#doc-count').textContent = total || '';
+    $('#skill-count').textContent = h.pendingApprovals || '';
+    $('#mic').hidden = !(h.voice?.configured && navigator.mediaDevices && window.MediaRecorder && window.isSecureContext);
+    $('#btn-speak').hidden = !h.voice?.configured;
+    if (h.dueReminders) pollDue();
   } catch {
     $('#status-dot').className = 'dot bad';
     $('#status-text').textContent = 'No connection';
@@ -204,6 +210,11 @@ $('#status').onclick = async () => {
         ['Passages indexed', h.passages],
         ['Now indexing', h.ingest.current || 'Nothing'],
         ['Vector search', h.vectorSearch],
+        ['OCR', h.ocr ? 'On' : 'Off'],
+        ['Web search', !h.web.enabled ? 'Off' : h.web.online ? 'Online (SearXNG)' : `Offline. ${h.web.error || ''}`],
+        ['Voice', !h.voice.configured ? 'Not set up' : h.voice.online ? `Online (Whisper ${h.voice.whisper?.model || ''})` : `Offline. ${h.voice.error || ''}`],
+        ['Telegram', h.telegram.enabled ? `On, ${h.telegram.allowedChats} allowed chat(s)` : 'Off'],
+        ['Skill Forge', !h.forge.enabled ? 'Off' : h.forge.online ? `Sandbox online, network ${h.forge.network}` : `Sandbox offline. ${h.forge.error || ''}`],
         ['Version', h.version],
       ]
     : [['Connection', 'Sentinel is not reachable. Check Tailscale is on.']];
@@ -223,9 +234,61 @@ function scrollDown() {
 function sourceChips(sources) {
   if (!sources?.length) return '';
   return `<div class="sources">${sources
-    .map((s) => `<button class="source" data-n="${s.n}"><b>${s.n}</b><span>${esc(s.label)}</span></button>`)
+    .map((s) => `<button class="source ${s.kind === 'web' ? 'web' : ''}" data-n="${s.n}"><b>${s.n}</b><span>${esc(s.label)}</span></button>`)
     .join('')}</div>`;
 }
+
+// ---------- Skill Forge cards ----------
+const fmtArgs = (step) => `${step.tool} ${step.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`;
+function skillCard(skill, { files = [], runStatus = null, outputs = [] } = {}) {
+  const status = runStatus || skill.status;
+  const pending = skill.status === 'pending';
+  const refs = (skill.research || []).filter((r) => r.url);
+  return `<div class="card ${pending ? 'pending' : ''}" data-skill="${skill.id}">
+    <div class="card-top"><span class="card-title">${esc(skill.name)}</span><span class="badge ${esc(status)}">${esc(status.replace('_', ' '))}</span></div>
+    <p class="card-desc">${esc(skill.description)}</p>
+    ${files.length ? `<p class="card-desc">Files: ${files.map((f) => esc(baseName(f))).join(', ')}</p>` : ''}
+    <div class="cmd">${skill.recipe.steps.map((st) => esc(fmtArgs(st))).join('\n')}</div>
+    ${refs.length ? `<div class="refs">Researched: ${refs.slice(0, 3).map((r) => `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${esc(new URL(r.url).hostname)}</a>`).join(', ')}</div>` : ''}
+    <div class="card-actions">
+      ${pending ? `<button class="primary" data-forge="approve" data-id="${skill.id}">Approve and run</button><button class="ghost" data-forge="reject" data-id="${skill.id}">Reject</button>` : ''}
+      ${outputs.map((o) => `<a class="ghost" href="${vaultFileUrl(o)}">Download ${esc(baseName(o))}</a>`).join('')}
+    </div>
+  </div>`;
+}
+const vaultFileUrl = (p) => `/api/vault-file?path=${encodeURIComponent(p)}${state.token ? `&token=${encodeURIComponent(state.token)}` : ''}`;
+
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-forge]');
+  if (!btn) return;
+  const { forge: act, id } = btn.dataset;
+  if (act === 'disable' && !confirm('Disable this skill? It will no longer be used.')) return;
+  btn.disabled = true;
+  if (act === 'approve') btn.textContent = 'Running in the sandbox';
+  try {
+    const res = await api(`/api/forge/skills/${id}/${act}`, { method: 'POST' });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error);
+    if (act === 'approve') {
+      const msgs = (out.results || []).map((r) => r.message.replace(/\*\*/g, ''));
+      toast(msgs[0] || 'Approved', 6000);
+      document.querySelectorAll(`[data-skill="${id}"]`).forEach((card) => {
+        card.classList.remove('pending');
+        card.querySelector('.badge').textContent = out.results?.[0]?.ok === false ? 'failed' : 'done';
+        card.querySelector('.badge').className = `badge ${out.results?.[0]?.ok === false ? 'failed' : 'done'}`;
+        card.querySelector('.card-actions').innerHTML = (out.results || []).flatMap((r) => r.outputs || []).map((o) => `<a class="ghost" href="${vaultFileUrl(o)}">Download ${esc(baseName(o))}</a>`).join('');
+      });
+    } else {
+      toast(act === 'reject' ? 'Rejected. Nothing was run.' : 'Disabled');
+      document.querySelectorAll(`[data-skill="${id}"] .card-actions`).forEach((el) => (el.innerHTML = ''));
+    }
+    refreshHealth();
+    if ($('#view-skills').classList.contains('active')) loadSkills();
+  } catch (err) {
+    toast(err.message, 5000);
+    btn.disabled = false;
+  }
+});
 
 function addMessage(role, content, sources = []) {
   $('#empty')?.remove();
@@ -258,7 +321,12 @@ function showSource(s) {
   $('#source-text').textContent = s.excerpt + (s.excerpt.length >= 600 ? ' …' : '');
   const doc = state.docs.find((d) => d.path === s.path);
   const open = $('#source-open');
-  if (doc) {
+  if (s.kind === 'web' && s.url) {
+    open.href = s.url;
+    open.textContent = 'Open page';
+    open.style.display = '';
+  } else if (doc) {
+    open.textContent = 'Open file';
     open.href = fileUrl(doc.id) + (s.page && doc.path.toLowerCase().endsWith('.pdf') ? `#page=${s.page}` : '');
     open.style.display = '';
   } else {
@@ -290,6 +358,7 @@ async function send() {
   bubble.innerHTML = '<span class="thinking">SEARCHING YOUR DOCUMENTS</span>';
   let answer = '';
   let sources = [];
+  let forgeData = null;
 
   try {
     const res = await api('/api/chat', { method: 'POST', json: { message: text, conversationId: state.conversationId } });
@@ -307,12 +376,20 @@ async function send() {
         buf = buf.slice(idx + 2);
         const event = block.match(/^event: (.*)$/m)?.[1];
         const data = JSON.parse(block.match(/^data: (.*)$/m)?.[1] || '{}');
-        if (event === 'meta') {
+        if (event === 'conversation') {
           state.conversationId = data.conversationId;
           localStorage.setItem('sentinel.conv', data.conversationId);
+        } else if (event === 'route') {
+          const label = { web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', forge: 'PREPARING THE SANDBOX' }[data.route];
+          if (label) bubble.innerHTML = `<span class="thinking">${label}</span>`;
+        } else if (event === 'status') {
+          if (!answer) bubble.innerHTML = `<span class="thinking">${esc(data.text)}</span>`;
+        } else if (event === 'forge') {
+          forgeData = data;
+        } else if (event === 'meta') {
           sources = data.sources;
           msg._sources = sources;
-          bubble.innerHTML = '<span class="thinking">THINKING</span>';
+          if (!answer) bubble.innerHTML = '<span class="thinking">THINKING</span>';
         } else if (event === 'token') {
           answer += data.text;
           bubble.innerHTML = render(answer);
@@ -330,7 +407,10 @@ async function send() {
     const cited = new Set([...answer.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])));
     const shown = cited.size ? sources.filter((s) => cited.has(s.n)) : sources;
     msg.insertAdjacentHTML('beforeend', sourceChips(shown));
+    if (forgeData) msg.insertAdjacentHTML('beforeend', skillCard(forgeData.skill, { files: forgeData.files, runStatus: forgeData.status, outputs: forgeData.outputs || [] }));
+    if (forgeData?.status === 'awaiting_approval') refreshHealth();
     if (!answer) bubble.innerHTML = '<p class="error">No answer came back. Try again.</p>';
+    else if (state.speak) speakText(answer);
   } catch (err) {
     bubble.classList.remove('cursor');
     bubble.innerHTML = `<p class="error">${esc(err.message || 'Something went wrong')}</p>`;
@@ -371,6 +451,8 @@ async function openConversation(id) {
       const shown = cited.size ? m.sources.filter((s) => cited.has(s.n)) : m.sources;
       const el = addMessage('assistant', m.content, shown);
       el._sources = m.sources;
+      const f = m.extra?.forge;
+      if (f) el.insertAdjacentHTML('beforeend', skillCard(f.skill, { files: f.files, runStatus: f.status, outputs: f.outputs || [] }));
     }
   }
 }
@@ -479,9 +561,164 @@ $('#btn-rescan').onclick = async () => {
   setTimeout(loadDocs, 1500);
 };
 
+// ---------- Skills tab ----------
+async function loadSkills() {
+  const [{ skills }, { runs }, { audit }] = await Promise.all([getJSON('/api/forge/skills'), getJSON('/api/forge/runs'), getJSON('/api/forge/audit')]);
+  const h = state.health?.forge;
+  $('#sandbox-status').innerHTML = !h?.enabled
+    ? '<span class="dot bad"></span> Skill Forge is turned off'
+    : h.online
+      ? `<span class="dot ${h.network === 'isolated' ? 'good' : 'bad'}"></span> Sandbox online, network ${esc(h.network)}`
+      : '<span class="dot warn"></span> Sandbox offline';
+  const order = { pending: 0, approved: 1, disabled: 2, rejected: 3 };
+  skills.sort((a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name));
+  $('#skill-list').innerHTML = skills.length
+    ? skills
+        .map((sk) => skillCard(sk).replace('<div class="card-actions">', `<div class="card-actions">${sk.status === 'approved' ? `<button class="ghost small danger" data-forge="disable" data-id="${sk.id}">Disable</button>` : ''}`))
+        .map((c) => `<li>${c}</li>`)
+        .join('')
+    : '<li class="hint">No skills yet.</li>';
+  $('#run-list').innerHTML = runs.length
+    ? runs
+        .map(
+          (r) => `<li class="card"><div class="card-top"><span class="card-title">${esc(r.skill_name)}</span><span class="badge ${esc(r.status)}">${esc(r.status.replace('_', ' '))}</span></div>
+          <p class="card-desc">${esc(r.inputs.map(baseName).join(', '))} · ${esc(timeAgo(r.created_at))}</p>
+          ${r.outputs.length ? `<div class="card-actions">${r.outputs.map((o) => `<a class="ghost small" href="${vaultFileUrl(o)}">Download ${esc(baseName(o))}</a>`).join('')}</div>` : ''}
+          ${r.status === 'failed' && r.log ? `<div class="cmd">${esc(r.log.split('\n').slice(-6).join('\n'))}</div>` : ''}</li>`,
+        )
+        .join('')
+    : '<li class="hint">Nothing has run yet.</li>';
+  $('#audit-list').innerHTML = audit
+    .map((a) => `<li><time>${esc(a.at.slice(5, 16))}</time><b>${esc(a.actor)}</b> ${esc(a.action)}${a.detail ? ` <span>${esc(a.detail.slice(0, 300))}</span>` : ''}</li>`)
+    .join('');
+}
+
+// ---------- Reminders ----------
+const whenText = (iso) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+async function loadReminders() {
+  const { reminders } = await getJSON('/api/reminders');
+  $('#reminder-list').innerHTML = reminders.length
+    ? reminders
+        .map(
+          (r) => `<li class="card"><div class="card-top"><span class="card-title">${esc(r.text)}</span><span class="badge ${r.status}">${r.status === 'sent' ? 'due' : 'set'}</span></div>
+          <p class="card-desc">${esc(whenText(r.due_at))}</p>
+          <div class="card-actions"><button class="ghost small" data-rem="done" data-id="${r.id}">Done</button><button class="ghost small" data-rem="cancel" data-id="${r.id}">Delete</button></div></li>`,
+        )
+        .join('')
+    : '<li class="hint">No reminders.</li>';
+}
+$('#reminder-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-rem]');
+  if (!b) return;
+  await api(`/api/reminders/${b.dataset.id}/${b.dataset.rem}`, { method: 'POST' });
+  loadReminders();
+});
+$('#reminder-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const text = $('#reminder-input').value.trim();
+  if (!text) return;
+  const res = await api('/api/reminders', { method: 'POST', json: { text } });
+  const out = await res.json();
+  if (!res.ok) return toast(out.error, 4000);
+  $('#reminder-input').value = '';
+  toast(`Set for ${whenText(out.due_at)}`);
+  loadReminders();
+});
+async function pollDue() {
+  try {
+    const { due } = await getJSON('/api/reminders/due');
+    for (const r of due) {
+      toast(`Reminder: ${r.text}`, 10000);
+      if ('Notification' in window && Notification.permission === 'granted') new Notification('Sentinel reminder', { body: r.text, icon: '/icon-192.png' });
+    }
+    if (due.length && $('#view-reminders').classList.contains('active')) loadReminders();
+  } catch {}
+}
+$('#reminder-input').addEventListener('focus', () => {
+  if ('Notification' in window && Notification.permission === 'default' && window.isSecureContext) Notification.requestPermission();
+});
+
+// ---------- Voice ----------
+state.speak = localStorage.getItem('sentinel.speak') === '1';
+$('#btn-speak').setAttribute('aria-pressed', state.speak);
+$('#btn-speak').onclick = () => {
+  state.speak = !state.speak;
+  localStorage.setItem('sentinel.speak', state.speak ? '1' : '0');
+  $('#btn-speak').setAttribute('aria-pressed', state.speak);
+  toast(state.speak ? 'Answers will be read aloud' : 'Reading aloud is off');
+};
+let audioEl = null;
+async function speakText(text) {
+  try {
+    const res = await api('/api/voice/tts', { method: 'POST', json: { text } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Voice unavailable');
+    const url = URL.createObjectURL(await res.blob());
+    audioEl?.pause();
+    audioEl = new Audio(url);
+    audioEl.onended = () => URL.revokeObjectURL(url);
+    await audioEl.play();
+  } catch (err) {
+    toast(`Can't speak: ${err.message}`, 4000);
+  }
+}
+
+const mic = $('#mic');
+let recorder = null;
+let chunks = [];
+let pressStart = 0;
+async function startRecording() {
+  if (recorder) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    chunks = [];
+    recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+      recorder = null;
+      mic.classList.remove('recording');
+      if (blob.size < 2000) return;
+      mic.classList.add('busy');
+      try {
+        const form = new FormData();
+        form.append('file', blob, blob.type.includes('mp4') ? 'speech.m4a' : blob.type.includes('ogg') ? 'speech.ogg' : 'speech.webm');
+        const res = await api('/api/voice/stt', { method: 'POST', body: form });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.error);
+        if (!out.text) return toast("Didn't catch that");
+        input.value = out.text;
+        autosize();
+        send();
+      } catch (err) {
+        toast(`Voice: ${err.message}`, 5000);
+      } finally {
+        mic.classList.remove('busy');
+      }
+    };
+    recorder.start();
+    pressStart = Date.now();
+    mic.classList.add('recording');
+  } catch (err) {
+    toast(`Microphone: ${err.message}`, 5000);
+  }
+}
+const stopRecording = () => recorder?.state === 'recording' && recorder.stop();
+// Tap to start and tap to stop, or hold to talk and release.
+mic.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (recorder) stopRecording();
+  else startRecording();
+});
+mic.addEventListener('pointerup', () => {
+  if (recorder && Date.now() - pressStart > 600) stopRecording();
+});
+
 // ---------- Start ----------
 (async () => {
   await refreshHealth();
+  setInterval(pollDue, 30000);
   setInterval(() => {
     refreshHealth();
     if ($('#view-docs').classList.contains('active')) loadDocs();

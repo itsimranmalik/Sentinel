@@ -7,13 +7,16 @@ COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim
-ENV NODE_ENV=production VAULT_DIR=/vault DATA_DIR=/data PORT=8080
+# OCR (tesseract + poppler), audio conversion for Telegram voice replies (ffmpeg), time zones.
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng poppler-utils ffmpeg tzdata ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production VAULT_DIR=/vault DATA_DIR=/data FORGE_JOBS_DIR=/jobs PORT=8080
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
 COPY public ./public
-RUN mkdir -p /vault /data && chown -R node:node /data
+RUN mkdir -p /vault /data /jobs && chown -R node:node /data /jobs
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

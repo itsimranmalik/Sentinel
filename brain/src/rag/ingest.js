@@ -20,6 +20,9 @@ const abs = (relPath) => path.join(config.vaultDir, ...relPath.split('/'));
 export function isSupported(file) {
   const base = path.basename(file);
   if (base.startsWith('.') || base.startsWith('~$') || base.startsWith('@')) return false; // hidden, Office temp, NAS system folders
+  // Files the Skill Forge produced are copies of vault files, so they aren't indexed twice.
+  const relPath = path.isAbsolute(file) ? rel(file) : file;
+  if (relPath.split('/')[0] === config.forgeOutputFolder) return false;
   return SUPPORTED_EXT.has(path.extname(file).toLowerCase());
 }
 
@@ -114,7 +117,7 @@ async function indexFile(relPath) {
       q.delChunks.run(doc.id);
       q.finish.run('empty', hash, stat.size, pages.length, 0, config.embedModel, doc.id);
     })();
-    q.setStatus.run('empty', 'No readable text found. If this is a scanned PDF, it needs OCR first.', relPath);
+    q.setStatus.run('empty', config.ocrEnabled ? 'No readable text found, even with OCR.' : 'No readable text found. Turn on OCR_ENABLED to read scanned files.', relPath);
     return;
   }
 
@@ -149,7 +152,7 @@ export async function syncAll() {
     for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!e.name.startsWith('.') && !e.name.startsWith('@') && e.name !== '#recycle') await walk(p);
+        if (!e.name.startsWith('.') && !e.name.startsWith('@') && e.name !== '#recycle' && rel(p) !== config.forgeOutputFolder) await walk(p);
       } else if (e.isFile() && isSupported(p)) {
         seen.add(rel(p));
       }

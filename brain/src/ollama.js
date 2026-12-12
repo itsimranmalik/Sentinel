@@ -106,3 +106,17 @@ export async function chatStream(messages, onToken, { signal } = {}) {
   }
   return full;
 }
+
+// One shot JSON answer, used for routing and for drafting forge recipes.
+export async function chatJSON(messages, { timeoutMs = 60000 } = {}) {
+  const res = await call('/api/chat', { model: config.chatModel, messages, stream: false, format: 'json', options: { temperature: 0, num_ctx: config.numCtx } }, { timeoutMs });
+  const json = await res.json();
+  const text = json.message?.content || '{}';
+  try {
+    return JSON.parse(text);
+  } catch {
+    const m = text.match(/\{[\s\S]*\}/);
+    if (m) return JSON.parse(m[0]);
+    throw new Error('Model did not return valid JSON');
+  }
+}

@@ -24,6 +24,9 @@
       <span class="name">SENTINEL</span>
       <span class="sealed">SEALED</span>
     </div>
+    <button class="icon-btn" id="btn-speak" hidden aria-label="Read answers aloud" aria-pressed="false" title="Read answers aloud">
+      <svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4z"/><path class="waves" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>
+    </button>
     <button class="status" id="status" aria-label="System status">
       <span class="dot" id="status-dot"></span><span id="status-text">Checking</span>
     </button>
@@ -32,6 +35,8 @@
   <nav class="tabs" role="tablist">
     <button role="tab" class="tab active" data-view="chat" aria-selected="true">Ask</button>
     <button role="tab" class="tab" data-view="docs" aria-selected="false">Documents <span class="count" id="doc-count"></span></button>
+    <button role="tab" class="tab" data-view="skills" aria-selected="false">Skills <span class="count alert" id="skill-count"></span></button>
+    <button role="tab" class="tab" data-view="reminders" aria-selected="false">Reminders</button>
   </nav>
 
   <main>
@@ -45,10 +50,15 @@
             <button>Summarise my most recent documents</button>
             <button>When does my car insurance renew?</button>
             <button>What documents do I have about the house?</button>
+            <button>Remind me to check the boiler pressure on Sunday at 10am</button>
+            <button>Compress Car Insurance 2026.pdf</button>
           </div>
         </div>
       </div>
       <form class="composer" id="composer">
+        <button type="button" id="mic" class="mic" hidden aria-label="Speak your question" title="Hold to talk, or tap to start and stop">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
         <textarea id="input" rows="1" placeholder="Ask Sentinel" autocomplete="off" enterkeyhint="send" aria-label="Message"></textarea>
         <button type="submit" id="send" class="send" aria-label="Send">
           <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
@@ -69,6 +79,27 @@
       <input class="filter" id="doc-filter" type="search" placeholder="Filter documents" aria-label="Filter documents">
       <ul class="doc-list" id="doc-list"></ul>
     </section>
+    <section class="view" id="view-skills">
+      <p class="hint">Skills do things to your files inside a sandbox with no internet access, always on copies. New skills Sentinel writes itself wait here for your approval before they touch anything. Ask in chat, for example "merge the two council tax PDFs".</p>
+      <div class="sandbox-status" id="sandbox-status"></div>
+      <h2 class="section">Skills</h2>
+      <ul class="card-list" id="skill-list"></ul>
+      <h2 class="section">Recent runs</h2>
+      <ul class="card-list" id="run-list"></ul>
+      <details class="audit">
+        <summary>Audit log</summary>
+        <ul id="audit-list"></ul>
+      </details>
+    </section>
+
+    <section class="view" id="view-reminders">
+      <form class="reminder-form" id="reminder-form">
+        <input id="reminder-input" placeholder="Renew car tax on Friday at 9am" aria-label="New reminder" autocomplete="off">
+        <button class="primary" type="submit">Add</button>
+      </form>
+      <p class="hint">Reminders arrive here while the app is open, and on Telegram if it's set up. You can also say "remind me to ..." in chat.</p>
+      <ul class="card-list" id="reminder-list"></ul>
+    </section>
   </main>
 
   <aside class="drawer" id="drawer" aria-hidden="true">
@@ -86,7 +117,7 @@
       <div class="dialog-title" id="source-title"></div>
       <pre id="source-text"></pre>
       <div class="dialog-actions">
-        <a id="source-open" class="ghost" target="_blank" rel="noopener">Open file</a>
+        <a id="source-open" class="ghost" target="_blank" rel="noopener noreferrer">Open file</a>
         <button class="ghost" id="source-close">Close</button>
       </div>
     </div>

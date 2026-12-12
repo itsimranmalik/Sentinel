@@ -5,3 +5,8 @@ data/*
 vault/*
 !vault/.gitkeep
 *.log
+jobs/*
+!jobs/.gitkeep
+voice/.venv/
+voice/voices/
+__pycache__/

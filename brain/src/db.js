@@ -74,5 +74,60 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_conv ON messages(conversation_id, id);
 `);
 
+// Phase 2+ tables
+db.exec(`
+CREATE TABLE IF NOT EXISTS reminders (
+  id         INTEGER PRIMARY KEY,
+  text       TEXT NOT NULL,
+  due_at     TEXT NOT NULL,              -- ISO time, UTC
+  source     TEXT,                       -- app | telegram
+  status     TEXT NOT NULL DEFAULT 'pending', -- pending | sent | done | cancelled
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, due_at);
+
+CREATE TABLE IF NOT EXISTS forge_skills (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL,
+  recipe      TEXT NOT NULL,             -- JSON: { output_ext, steps: [{ tool, args }] }
+  research    TEXT,                      -- JSON: web pages used as reference
+  status      TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected | disabled
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  approved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS forge_runs (
+  id          INTEGER PRIMARY KEY,
+  skill_id    INTEGER NOT NULL REFERENCES forge_skills(id) ON DELETE CASCADE,
+  request     TEXT,
+  inputs      TEXT NOT NULL,             -- JSON list of vault paths
+  status      TEXT NOT NULL DEFAULT 'awaiting_approval', -- awaiting_approval | running | done | failed | rejected
+  outputs     TEXT,                      -- JSON list of vault paths
+  log         TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id      INTEGER PRIMARY KEY,
+  at      TEXT NOT NULL DEFAULT (datetime('now')),
+  actor   TEXT NOT NULL,                 -- owner | sentinel | sandbox
+  action  TEXT NOT NULL,
+  detail  TEXT
+);
+`);
+
+// Columns added after v1. ALTER TABLE fails harmlessly if the column already exists.
+for (const sql of ['ALTER TABLE messages ADD COLUMN extra TEXT']) {
+  try {
+    db.exec(sql);
+  } catch {}
+}
+
+export function audit(actor, action, detail) {
+  db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(actor, action, detail == null ? null : typeof detail === 'string' ? detail : JSON.stringify(detail));
+}
+
 export const toBlob = (vec) => Buffer.from(new Float32Array(vec).buffer);
 export const fromBlob = (buf) => new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);

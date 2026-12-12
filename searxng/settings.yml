@@ -1,0 +1,18 @@
+# Your own private search engine. Sentinel sends it your question only; it asks
+# public search engines on your behalf without tracking cookies or a profile.
+use_default_settings: true
+general:
+  instance_name: "Sentinel search"
+server:
+  # Overridden by SEARXNG_SECRET in .env
+  secret_key: "set-SEARXNG_SECRET-in-env"
+  limiter: false
+  image_proxy: false
+  public_instance: false
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json
+ui:
+  default_locale: en

@@ -173,3 +173,45 @@ dialog::backdrop { background: rgba(0,0,0,.6); backdrop-filter: blur(2px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- v2 ---------- */
+.count.alert { color: var(--bg); background: var(--warn); border-radius: 999px; padding: 0 6px; }
+.count.alert:empty { display: none; }
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tab { white-space: nowrap; }
+#btn-speak .waves { opacity: 0.25; }
+#btn-speak[aria-pressed="true"] { color: var(--cyan); }
+#btn-speak[aria-pressed="true"] .waves { opacity: 1; }
+.mic { width: 46px; height: 46px; flex: none; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+.mic.recording { color: var(--bg); background: var(--bad); border-color: var(--bad); animation: pulse 1.2s ease-in-out infinite; }
+.mic.busy { color: var(--cyan); }
+.mic[hidden] { display: none; }
+
+#view-skills, #view-reminders { padding: 16px 14px 0; overflow-y: auto; }
+#view-skills > *, #view-reminders > * { width: 100%; max-width: 760px; margin-left: auto; margin-right: auto; }
+.section { font: 600 12px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 18px auto 10px; }
+.card-list { list-style: none; padding: 0; margin: 0 auto 10px; }
+.card { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 12px; margin-bottom: 8px; }
+.card.pending { border-color: rgba(255,181,71,.55); }
+.card-top { display: flex; align-items: center; gap: 8px; }
+.card-title { flex: 1; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.card-desc { font-size: 13px; color: var(--muted); margin: 6px 0 0; line-height: 1.45; }
+.card-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.cmd { font: 12px/1.5 var(--mono); background: var(--panel-2); border-radius: 8px; padding: 8px 10px; margin-top: 8px; overflow-x: auto; white-space: pre; color: #bfe9f5; }
+.refs { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.refs a { color: var(--muted); }
+.badge.approved, .badge.done { color: var(--good); background: rgba(61,220,151,.1); }
+.badge.awaiting_approval, .badge.running { color: var(--warn); background: rgba(255,181,71,.1); }
+.badge.rejected, .badge.failed, .badge.disabled, .badge.cancelled { color: var(--bad); background: rgba(255,93,108,.1); }
+.badge.sent { color: var(--cyan); background: var(--cyan-dim); }
+.danger { color: var(--bad); }
+.sandbox-status { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.audit { margin: 18px auto 30px; font-size: 13px; color: var(--muted); }
+.audit summary { cursor: pointer; font: 600 12px var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+.audit ul { list-style: none; padding: 0; margin: 10px 0 0; }
+.audit li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.audit time { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-right: 8px; }
+.reminder-form { display: flex; gap: 8px; }
+.reminder-form input { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; outline: none; }
+.msg .card { margin-top: 8px; max-width: 100%; }
+.source.web b { background: none; }
