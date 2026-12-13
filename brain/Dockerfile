@@ -1,10 +1,9 @@
 # Sentinel brain. Builds on x86 (Intel/AMD) and ARM64 NAS boxes.
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
-# Build tools are only needed if a prebuilt SQLite binary isn't available for this CPU.
-RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+# The SQLite module ships ready built for each platform, so no install scripts are run.
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM node:22-bookworm-slim
 # OCR (tesseract + poppler), audio conversion for Telegram voice replies (ffmpeg), time zones.

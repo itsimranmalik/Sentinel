@@ -35,15 +35,9 @@ $newest = @((Get-Item brain\package-lock.json).LastWriteTime, (Get-Item brain\pa
 if (-not (Test-Path $stamp) -or ($newest -gt (Get-Item $stamp).LastWriteTime) -or -not (Test-Db)) {
   Say "Installing Sentinel's packages (one time, about two minutes)..."
   Push-Location brain
-  if ($Background) { npm ci --omit=dev --no-audit --no-fund *>> $log } else { npm ci --omit=dev --no-audit --no-fund }
+  if ($Background) { npm ci --omit=dev --ignore-scripts --no-audit --no-fund *>> $log } else { npm ci --omit=dev --ignore-scripts --no-audit --no-fund }
   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "npm install failed" }
   Pop-Location
-  if (-not (Test-Db)) {
-    Say "Building the database module..."
-    Push-Location brain
-    npm rebuild better-sqlite3 --foreground-scripts
-    Pop-Location
-  }
   if (-not (Test-Db)) { throw "The database module didn't load. Delete the brain\node_modules folder and run this again." }
   New-Item -ItemType File -Force $stamp | Out-Null
 }
