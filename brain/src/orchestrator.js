@@ -8,6 +8,7 @@ import { chatStream, chatJSON, status as ollamaStatus, OllamaUnavailable } from 
 import { webSearch, webFetch, findUrl, WebUnavailable } from './skills/web.js';
 import { looksLikeReminder, parseReminder, addReminder, formatWhen } from './skills/reminders.js';
 import { looksLikeForge, handleForgeRequest } from './forge/index.js';
+import { namedDocuments } from './docmatch.js';
 
 const today = () => new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: config.timezone });
 
@@ -36,6 +37,9 @@ const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Rep
 - "forge": asks to DO something to one of their files: compress, merge, convert, rotate, split, OCR.
 When unsure, choose "documents".`;
 
+const LIBRARY_RE = /\b(what|which|list|show)\b.{0,40}\b(documents|docs|files|papers|letters|policies|bills|statements)\b.{0,30}\b(do i have|have i got|are there|about|for|from|relating|related)\b|^\s*\/library\b/i;
+const FOCUS_RE = /\b(summar(y|ise|ize)|tl;?dr|overview of|compare|comparison|difference|differences|explain|what does .{1,60} say|key points|main points|go through)\b/i;
+
 const q = {
   newConv: db.prepare('INSERT INTO conversations (title) VALUES (?)'),
   touchConv: db.prepare(`UPDATE conversations SET updated_at = datetime('now') WHERE id = ?`),
@@ -60,6 +64,11 @@ async function route(message) {
   if (/^\/(forge|do)\b/i.test(m)) return { route: 'forge', text: m };
   if (looksLikeReminder(m)) return { route: 'reminder', text: m };
   if (findUrl(m) && config.webEnabled) return { route: 'webpage', text: m };
+  if (LIBRARY_RE.test(m)) return { route: 'library', text: m };
+  if (FOCUS_RE.test(m) && !(config.forgeEnabled && looksLikeForge(m) && !/summar|compar|explain|differen/i.test(m))) {
+    const named = namedDocuments(m).filter((d) => d.score >= 40);
+    if (named.length) return { route: 'focused', text: m, docs: named.slice(0, 4).map((d) => d.key) };
+  }
   // Ask the model only when the cheap checks can't tell.
   const s = await ollamaStatus();
   if (!s.online) return { route: 'documents', text: m };
@@ -87,8 +96,41 @@ async function streamAnswer(messages, emit, signal) {
 }
 
 // ---------- Skills ----------
+// Follow ups like "and when does it end?" are rewritten into a full question before searching.
+async function standaloneQuery(text, history) {
+  if (!history.length || text.length > 140) return text;
+  if (!/\b(it|its|that|this|they|them|those|these|he|she|there|then|one|same|also|and|what about|how about)\b/i.test(text) && text.length > 40) return text;
+  try {
+    const out = await chatJSON(
+      [
+        { role: 'system', content: 'Rewrite the last message as one standalone search question, using the conversation for context. Reply with JSON only: {"query": "..."}' },
+        { role: 'user', content: history.slice(-4).map((m) => `${m.role}: ${m.content.slice(0, 500)}`).join('\n') + `\nuser: ${text}` },
+      ],
+      { timeoutMs: 30000 },
+    );
+    return String(out.query || '').trim() || retrievalQuery(text, history);
+  } catch (err) {
+    if (err instanceof OllamaUnavailable) throw err;
+    return retrievalQuery(text, history);
+  }
+}
+
+const neighbour = db.prepare('SELECT text FROM chunks WHERE doc_id = (SELECT doc_id FROM chunks WHERE id = ?) AND idx = (SELECT idx FROM chunks WHERE id = ?) + ?');
+// Adds a little of the passage before and after the best matches, so answers on a boundary aren't cut off.
+function withNeighbours(p, i) {
+  if (i >= 3) return p.text;
+  const before = neighbour.get(p.id, p.id, -1)?.text;
+  const after = neighbour.get(p.id, p.id, 1)?.text;
+  return [before ? '…' + before.slice(-600) : '', p.text, after ? after.slice(0, 600) + '…' : ''].filter(Boolean).join('\n');
+}
+
 async function documentsSkill({ text, history }, emit, signal) {
-  const { passages, mode } = await retrieve(retrievalQuery(text, history));
+  let query = retrievalQuery(text, history);
+  if ((await ollamaStatus()).online) {
+    emit('status', { text: 'SEARCHING YOUR DOCUMENTS' });
+    query = await standaloneQuery(text, history);
+  }
+  const { passages, mode } = await retrieve(query);
   const sources = passages.map((p) => ({ n: p.n, kind: 'doc', path: p.path, page: p.page, label: docLabel(p), excerpt: p.text.slice(0, 600) }));
   emit('meta', { sources, mode });
   if (mode === 'keyword') {
@@ -98,7 +140,7 @@ async function documentsSkill({ text, history }, emit, signal) {
     emit('token', { text: msg });
     return { content: msg, sources, offline: true };
   }
-  const context = passages.length ? passages.map((p) => `[${p.n}] Source: ${docLabel(p)}\n${p.text}`).join('\n\n---\n\n') : 'No passages matched this question.';
+  const context = passages.length ? passages.map((p, i) => `[${p.n}] Source: ${docLabel(p)}\n${withNeighbours(p, i)}`).join('\n\n---\n\n') : 'No passages matched this question.';
   const content = await streamAnswer(
     [
       { role: 'system', content: DOCS_SYSTEM.replace('{{DATE}}', today()) },
@@ -189,7 +231,71 @@ async function forgeSkill({ text }, emit) {
   return { content: out.text, sources: [], extra: out.forge ? { forge: out.forge } : null };
 }
 
-const SKILLS = { documents: documentsSkill, web: webSkill, webpage: webpageSkill, reminder: reminderSkill, forge: forgeSkill };
+// "Summarise the Admiral policy", "compare boiler.docx with the gas certificate": reads the named documents in order.
+const docChunks = db.prepare(`SELECT c.id, c.idx, c.page, c.text FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE d.path = ? ORDER BY c.idx`);
+const docRow = db.prepare('SELECT doc_type, summary FROM documents WHERE path = ?');
+async function focusedSkill({ text, history, docs }, emit, signal) {
+  const budget = Math.floor(14000 / docs.length);
+  const sources = [];
+  const blocks = [];
+  for (const key of docs) {
+    let used = 0;
+    for (const c of docChunks.all(key)) {
+      if (used + c.text.length > budget && used > 0) break;
+      const n = sources.length + 1;
+      sources.push({ n, kind: 'doc', path: key, page: c.page, label: docLabel({ path: key, page: c.page }), excerpt: c.text.slice(0, 600) });
+      blocks.push(`[${n}] Source: ${docLabel({ path: key, page: c.page })}\n${c.text}`);
+      used += c.text.length;
+    }
+  }
+  emit('meta', { sources, mode: 'focused' });
+  const names = docs.map((k) => path.basename(k)).join(', ');
+  const content = await streamAnswer(
+    [
+      { role: 'system', content: DOCS_SYSTEM.replace('{{DATE}}', today()) + `\n- The passages below are the documents the owner named (${names}), in order. If they are cut short, say the answer covers the first part only.` },
+      ...history.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: `Documents:\n\n${blocks.join('\n\n---\n\n')}\n\nRequest: ${text}` },
+    ],
+    emit,
+    signal,
+  );
+  return { content, sources };
+}
+
+// "What documents do I have about the house?": lists matching documents with their summaries.
+async function librarySkill({ text }, emit, signal) {
+  const { passages, mode } = await retrieve(text.replace(/^\s*\/library\s*/i, ''), { k: 15 });
+  const byDoc = new Map();
+  for (const p of passages) if (!byDoc.has(p.path)) byDoc.set(p.path, p);
+  const docsFound = [...byDoc.keys()].slice(0, 10);
+  const sources = docsFound.map((key, i) => {
+    const r = docRow.get(key) || {};
+    return { n: i + 1, kind: 'doc', path: key, page: null, label: path.basename(key), excerpt: r.summary || byDoc.get(key).text.slice(0, 400), type: r.doc_type };
+  });
+  emit('meta', { sources, mode: 'library' });
+  if (!sources.length) {
+    const msg = "I couldn't find any documents about that.";
+    emit('token', { text: msg });
+    return { content: msg, sources };
+  }
+  if (mode === 'keyword') {
+    const msg = 'The laptop is offline, so here is the list without a write up:\n\n' + sources.map((s) => `- ${s.label} [${s.n}]`).join('\n');
+    emit('token', { text: msg });
+    return { content: msg, sources, offline: true };
+  }
+  const catalogue = sources.map((s) => `[${s.n}] ${s.label}${s.type ? ` (${s.type})` : ''}: ${s.excerpt}`).join('\n');
+  const content = await streamAnswer(
+    [
+      { role: 'system', content: `You help the owner find their own documents. Using only the catalogue below, list the documents that fit the request as a short bulleted list: file name, then a few words on what it is, then its number in brackets like [1]. Leave out ones that don't fit. British English.` },
+      { role: 'user', content: `Catalogue:\n${catalogue}\n\nRequest: ${text}` },
+    ],
+    emit,
+    signal,
+  );
+  return { content, sources };
+}
+
+const SKILLS = { focused: focusedSkill, library: librarySkill, documents: documentsSkill, web: webSkill, webpage: webpageSkill, reminder: reminderSkill, forge: forgeSkill };
 
 // ---------- Entry point ----------
 // emit(event, data) sends server sent events: meta, status, forge, token, done.
@@ -205,7 +311,7 @@ export async function answer({ conversationId, message, channel = 'app' }, emit,
   emit('route', { route: r.route });
   let result;
   try {
-    result = await SKILLS[r.route]({ text: r.text, history, channel }, emit, signal);
+    result = await SKILLS[r.route]({ text: r.text, history, channel, docs: r.docs }, emit, signal);
   } catch (err) {
     let msg;
     if (err instanceof OllamaUnavailable) msg = 'The laptop went offline before I could answer. Wake it up and ask again.';

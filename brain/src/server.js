@@ -11,7 +11,10 @@ import multipart from '@fastify/multipart';
 import { config, SUPPORTED_EXT } from './config.js';
 import { db, vecEnabled } from './db.js';
 import { status as ollamaStatus } from './ollama.js';
-import { syncAll, startWatcher, enqueue, ingestState, vaultPath } from './rag/ingest.js';
+import { syncAll, syncSource, startWatcher, watchSource, unwatchSource, enqueue, ingestState, vaultPath } from './rag/ingest.js';
+import { listSources, addSource, removeSource, keyToAbs, isReadOnlyKey } from './sources.js';
+import { startAnalyzer, analyzeState } from './analyze.js';
+import { webStatus } from './skills/web.js';
 import { answer } from './orchestrator.js';
 import { transcribe, speak, voiceStatus, VoiceUnavailable } from './voice.js';
 import { startTelegram } from './telegram.js';
@@ -20,6 +23,7 @@ import { seedBuiltIns, listSkills, listRuns, listAudit, approveSkill, rejectSkil
 import { audit } from './db.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const VERSION = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')).version;
 const app = Fastify({ logger: { level: config.logLevel }, bodyLimit: 1024 * 1024 });
 
 await app.register(multipart, { limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 20 } });
@@ -42,7 +46,7 @@ app.get('/api/health', async () => {
   const passages = db.prepare('SELECT COUNT(*) n FROM chunks').get().n;
   return {
     ok: true,
-    version: '2.0.0',
+    version: VERSION,
     ollama: await ollamaStatus(),
     documents: Object.fromEntries(counts.map((c) => [c.status, c.n])),
     passages,
@@ -50,7 +54,9 @@ app.get('/api/health', async () => {
     vectorSearch: vecEnabled ? 'sqlite-vec' : 'javascript',
     authRequired: Boolean(config.accessToken),
     ocr: config.ocrEnabled,
-    web: config.webEnabled ? await searxngStatus() : { enabled: false },
+    web: await webStatus(),
+    analysis: { enabled: config.analyzeEnabled, ...analyzeState },
+    folders: listSources().length,
     voice: await voiceStatus(),
     telegram: { enabled: Boolean(config.telegramToken), allowedChats: config.telegramAllowed.length },
     forge: await toolboxStatus(),
@@ -59,23 +65,88 @@ app.get('/api/health', async () => {
   };
 });
 
-async function searxngStatus() {
-  try {
-    const res = await fetch(`${config.searxngUrl}/healthz`, { signal: AbortSignal.timeout(3000) });
-    return { enabled: true, online: res.ok };
-  } catch (err) {
-    return { enabled: true, online: false, error: err.cause?.code || err.message };
-  }
-}
-
 // ---------- Documents ----------
 const docById = db.prepare('SELECT * FROM documents WHERE id = ?');
 
 app.get('/api/documents', async () => ({
   documents: db
-    .prepare('SELECT id, path, status, error, pages, chunks, size, updated_at FROM documents ORDER BY path COLLATE NOCASE')
-    .all(),
+    .prepare('SELECT id, path, status, error, pages, chunks, size, updated_at, doc_type, summary, tags FROM documents ORDER BY path COLLATE NOCASE')
+    .all()
+    .map((d) => ({ ...d, tags: d.tags ? JSON.parse(d.tags) : [], readOnly: isReadOnlyKey(d.path) })),
 }));
+
+// ---------- Folders ----------
+const countFor = db.prepare(`SELECT COUNT(*) n, SUM(status = 'ready') ready FROM documents WHERE path LIKE ? ESCAPE '\\'`);
+const countVault = db.prepare(`SELECT COUNT(*) n, SUM(status = 'ready') ready FROM documents WHERE path NOT LIKE '@%'`);
+app.get('/api/sources', async () => ({
+  sources: listSources().map((s) => {
+    const c = s.id === 0 ? countVault.get() : countFor.get(`@${s.name.replace(/[%_\\]/g, (x) => '\\' + x)}/%`);
+    return { id: s.id, name: s.name, path: s.path, readOnly: s.readOnly, documents: c.n, ready: c.ready || 0 };
+  }),
+}));
+app.post('/api/sources', async (req, reply) => {
+  try {
+    const source = addSource(req.body?.path, req.body?.name);
+    watchSource(source);
+    syncSource(source).then((n) => app.log.info(`Folder "${source.name}": ${n} supported files`));
+    return reply.code(201).send({ source });
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+app.delete('/api/sources/:id', async (req, reply) => {
+  const id = Number(req.params.id);
+  if (id === 0) return reply.code(400).send({ error: "The vault can't be removed" });
+  try {
+    await unwatchSource(id);
+    return removeSource(id);
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+
+// ---------- Overview ----------
+app.get('/api/overview', async () => {
+  const upcoming = db
+    .prepare(
+      `SELECT dd.id, dd.label, dd.date, dd.kind, dd.reminder_id, d.id AS doc_id, d.path, d.doc_type
+       FROM doc_dates dd JOIN documents d ON d.id = dd.doc_id
+       WHERE dd.dismissed = 0 AND dd.date >= date('now', '-14 days') AND dd.date <= date('now', '+180 days')
+       ORDER BY dd.date LIMIT 60`,
+    )
+    .all();
+  const types = db.prepare(`SELECT COALESCE(doc_type, 'not yet sorted') AS type, COUNT(*) n FROM documents WHERE status = 'ready' GROUP BY 1 ORDER BY n DESC`).all();
+  const recent = db
+    .prepare(`SELECT id, path, doc_type, summary, updated_at FROM documents WHERE status = 'ready' ORDER BY updated_at DESC LIMIT 8`)
+    .all();
+  const totals = db.prepare(`SELECT COUNT(*) n, SUM(status = 'ready') ready, SUM(chunks) passages FROM documents`).get();
+  return { upcoming, types, recent, totals, analysis: { enabled: config.analyzeEnabled, ...analyzeState } };
+});
+
+const dateRow = db.prepare('SELECT dd.*, d.path FROM doc_dates dd JOIN documents d ON d.id = dd.doc_id WHERE dd.id = ?');
+app.post('/api/dates/:id/remind', async (req, reply) => {
+  const d = dateRow.get(Number(req.params.id));
+  if (!d) return reply.code(404).send({ error: 'Not found' });
+  const lead = { renewal: 14, expiry: 30, due: 3, appointment: 1 }[d.kind] ?? 7;
+  const when = new Date(`${d.date}T09:00:00`);
+  const target = new Date(when);
+  target.setDate(target.getDate() - lead);
+  const now = new Date();
+  let due = target > now ? target : when > now ? new Date(Math.max(now.getTime() + 3600000, when.getTime() - 86400000)) : null;
+  if (!due) return reply.code(400).send({ error: 'That date has already passed' });
+  const fmt = new Date(`${d.date}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  const r = addReminder({ text: `${d.label} on ${fmt} (${path.basename(d.path)})`, due }, 'app');
+  db.prepare('UPDATE doc_dates SET reminder_id = ? WHERE id = ?').run(r.id, d.id);
+  return r;
+});
+app.post('/api/dates/:id/dismiss', async (req) => {
+  db.prepare('UPDATE doc_dates SET dismissed = 1 WHERE id = ?').run(Number(req.params.id));
+  return { ok: true };
+});
+app.post('/api/documents/:id/reanalyze', async (req) => {
+  db.prepare('UPDATE documents SET facts_at = NULL WHERE id = ?').run(Number(req.params.id));
+  return { ok: true };
+});
 
 function safeName(name) {
   const base = path.basename(String(name || 'upload')).replace(/[^\p{L}\p{N} ._()-]/gu, '_').replace(/^\.+/, '').slice(0, 150);
@@ -117,9 +188,9 @@ app.post('/api/documents', async (req, reply) => {
 app.get('/api/documents/:id/file', async (req, reply) => {
   const doc = docById.get(Number(req.params.id));
   if (!doc) return reply.code(404).send({ error: 'Not found' });
-  const file = vaultPath.abs(doc.path);
-  if (!file.startsWith(config.vaultDir + path.sep) || !fs.existsSync(file)) return reply.code(404).send({ error: 'File missing' });
-  const types = { '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.json': 'application/json', '.log': 'text/plain; charset=utf-8',
+  const file = keyToAbs(doc.path);
+  if (!file || !fs.existsSync(file)) return reply.code(404).send({ error: 'File missing' });
+  const types = { '.html': 'text/plain; charset=utf-8', '.htm': 'text/plain; charset=utf-8', '.eml': 'text/plain; charset=utf-8', '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.json': 'application/json', '.log': 'text/plain; charset=utf-8',
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
   reply.header('content-type', types[path.extname(file).toLowerCase()] || 'application/octet-stream');
   reply.header('content-disposition', `inline; filename*=UTF-8''${encodeURIComponent(path.basename(file))}`);
@@ -130,8 +201,9 @@ app.get('/api/documents/:id/file', async (req, reply) => {
 app.delete('/api/documents/:id', async (req, reply) => {
   const doc = docById.get(Number(req.params.id));
   if (!doc) return reply.code(404).send({ error: 'Not found' });
-  const file = vaultPath.abs(doc.path);
-  if (file.startsWith(config.vaultDir + path.sep)) await fsp.rm(file, { force: true });
+  if (isReadOnlyKey(doc.path)) return reply.code(400).send({ error: 'Sentinel never deletes files in your added folders. Delete it there yourself, or remove the whole folder from Sentinel.' });
+  const file = keyToAbs(doc.path);
+  if (file) await fsp.rm(file, { force: true });
   db.prepare('DELETE FROM documents WHERE id = ?').run(doc.id);
   return { deleted: doc.path };
 });
@@ -245,8 +317,8 @@ app.post('/api/forge/skills/:id/disable', async (req, reply) => {
 app.get('/api/vault-file', async (req, reply) => {
   // Opens a file by its vault path (used for Forge outputs, which aren't indexed).
   const rel = String(req.query?.path || '');
-  const file = vaultPath.abs(rel);
-  if (!rel || !file.startsWith(config.vaultDir + path.sep) || !fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });
+  const file = rel ? keyToAbs(rel) : null;
+  if (!file || !fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });
   reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(file))}`);
   reply.header('content-type', 'application/octet-stream');
   return reply.send(fs.createReadStream(file));
@@ -292,9 +364,10 @@ app.log.info(s.online ? `Ollama online at ${config.ollamaUrl}` : `Ollama NOT rea
 if (s.online && !s.chatModel.installed) app.log.warn(`Chat model ${config.chatModel} is not installed. On the laptop run: ollama pull ${config.chatModel}`);
 if (s.online && !s.embedModel.installed) app.log.warn(`Embedding model ${config.embedModel} is not installed. On the laptop run: ollama pull ${config.embedModel}`);
 startWatcher();
+startAnalyzer();
 fs.mkdirSync(config.forgeJobsDir, { recursive: true });
 seedBuiltIns();
 startReminderLoop();
 startTelegram(app.log);
-audit('sentinel', 'started', { version: '2.0.0' });
+audit('sentinel', 'started', { version: VERSION });
 syncAll().then((n) => app.log.info(`Vault scan found ${n} supported files`));

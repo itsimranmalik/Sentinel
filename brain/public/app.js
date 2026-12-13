@@ -137,7 +137,11 @@ document.querySelectorAll('.tab').forEach((tab) =>
       t.setAttribute('aria-selected', t === tab);
     });
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab.dataset.view}`));
-    if (tab.dataset.view === 'docs') loadDocs();
+    if (tab.dataset.view === 'docs') {
+      loadDocs();
+      loadFolders();
+    }
+    if (tab.dataset.view === 'overview') loadOverview();
     if (tab.dataset.view === 'skills') loadSkills();
     if (tab.dataset.view === 'reminders') loadReminders();
   }),
@@ -211,10 +215,12 @@ $('#status').onclick = async () => {
         ['Now indexing', h.ingest.current || 'Nothing'],
         ['Vector search', h.vectorSearch],
         ['OCR', h.ocr ? 'On' : 'Off'],
-        ['Web search', !h.web.enabled ? 'Off' : h.web.online ? 'Online (SearXNG)' : `Offline. ${h.web.error || ''}`],
+        ['Web search', !h.web.enabled ? 'Off' : h.web.online ? `On (${h.web.provider === 'duckduckgo' ? 'DuckDuckGo' : 'SearXNG'})` : `Offline. ${h.web.error || ''}`],
+        ['Folders read', `${h.folders} (vault included)`],
+        ['Sorting documents', !h.analysis.enabled ? 'Off' : h.analysis.current ? `Reading ${baseName(h.analysis.current)}, ${h.analysis.pending} to go` : h.analysis.pending ? `${h.analysis.pending} waiting` : 'Up to date'],
         ['Voice', !h.voice.configured ? 'Not set up' : h.voice.online ? `Online (Whisper ${h.voice.whisper?.model || ''})` : `Offline. ${h.voice.error || ''}`],
         ['Telegram', h.telegram.enabled ? `On, ${h.telegram.allowedChats} allowed chat(s)` : 'Off'],
-        ['Skill Forge', !h.forge.enabled ? 'Off' : h.forge.online ? `Sandbox online, network ${h.forge.network}` : `Sandbox offline. ${h.forge.error || ''}`],
+        ['Skill Forge', !h.forge.enabled ? 'Off' : h.forge.online ? `Toolbox online, network ${h.forge.network}` : `Toolbox offline. ${h.forge.error || ''}`],
         ['Version', h.version],
       ]
     : [['Connection', 'Sentinel is not reachable. Check Tailscale is on.']];
@@ -380,7 +386,7 @@ async function send() {
           state.conversationId = data.conversationId;
           localStorage.setItem('sentinel.conv', data.conversationId);
         } else if (event === 'route') {
-          const label = { web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', forge: 'PREPARING THE SANDBOX' }[data.route];
+          const label = { library: 'LOOKING THROUGH YOUR LIBRARY', focused: 'READING THE DOCUMENTS', web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', forge: 'PREPARING THE SANDBOX' }[data.route];
           if (label) bubble.innerHTML = `<span class="thinking">${label}</span>`;
         } else if (event === 'status') {
           if (!answer) bubble.innerHTML = `<span class="thinking">${esc(data.text)}</span>`;
@@ -499,22 +505,36 @@ async function loadDocs() {
     $('#doc-list').innerHTML = `<li class="hint error">${esc(err.message)}</li>`;
   }
 }
+const folderOf = (p) => {
+  const parts = p.split('/');
+  if (p.startsWith('@')) return parts.length > 2 ? `${parts[0].slice(1)} / ${parts.slice(1, -1).join('/')}` : parts[0].slice(1);
+  return parts.length > 1 ? `Vault / ${parts.slice(0, -1).join('/')}` : 'Vault';
+};
 function renderDocs() {
   const f = $('#doc-filter').value.trim().toLowerCase();
-  const docs = state.docs.filter((d) => !f || d.path.toLowerCase().includes(f));
+  const t = $('#type-filter').value;
+  const types = [...new Set(state.docs.map((d) => d.doc_type).filter(Boolean))].sort();
+  const sel = $('#type-filter');
+  if (sel.options.length - 1 !== types.length) {
+    sel.innerHTML = '<option value="">All types</option>' + types.map((x) => `<option value="${esc(x)}">${esc(x[0].toUpperCase() + x.slice(1))}</option>`).join('');
+    sel.value = types.includes(t) ? t : '';
+  }
+  const docs = state.docs.filter(
+    (d) => (!f || d.path.toLowerCase().includes(f) || (d.summary || '').toLowerCase().includes(f) || (d.tags || []).some((x) => x.includes(f))) && (!sel.value || d.doc_type === sel.value),
+  );
   $('#doc-list').innerHTML = docs.length
     ? docs
         .map((d) => {
           const meta = d.status === 'ready'
-            ? [d.path.includes('/') ? d.path.slice(0, d.path.lastIndexOf('/')) : 'Vault', d.pages ? `${d.pages} pages` : '', `${d.chunks} passage${d.chunks === 1 ? "" : "s"}`, bytes(d.size)].filter(Boolean).join(' · ')
+            ? [folderOf(d.path), d.pages ? `${d.pages} pages` : '', `${d.chunks} passage${d.chunks === 1 ? "" : "s"}`, bytes(d.size)].filter(Boolean).join(' · ')
             : d.error || 'In the queue';
           return `<li class="doc">
-            <div class="doc-main"><div class="doc-name" title="${esc(d.path)}">${esc(baseName(d.path))}</div><div class="doc-meta">${esc(meta)}</div></div>
+            <div class="doc-main"><div class="doc-name" title="${esc(d.path)}">${d.doc_type ? `<span class="doc-type">${esc(d.doc_type)}</span>` : ''}${esc(baseName(d.path))}</div><div class="doc-meta">${esc(meta)}</div>${d.summary ? `<div class="doc-summary">${esc(d.summary)}</div>` : ''}</div>
             <span class="badge ${d.status}">${STATUS_TEXT[d.status] || d.status}</span>
             <div class="doc-actions">
               <a href="${fileUrl(d.id)}" target="_blank" rel="noopener" aria-label="Open"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/></svg></a>
               <button data-act="reindex" data-id="${d.id}" aria-label="Re-read"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
-              <button data-act="delete" data-id="${d.id}" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>
+              ${d.readOnly ? '' : `<button data-act="delete" data-id="${d.id}" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button>`}
             </div>
           </li>`;
         })
@@ -522,6 +542,94 @@ function renderDocs() {
     : `<li class="hint">${f ? 'No documents match.' : 'No documents yet. Add some above or copy them into the vault folder.'}</li>`;
 }
 $('#doc-filter').addEventListener('input', renderDocs);
+$('#type-filter').addEventListener('change', renderDocs);
+
+// ---------- Folders ----------
+async function loadFolders() {
+  const { sources } = await getJSON('/api/sources');
+  $('#folder-count').textContent = sources.length;
+  $('#folder-list').innerHTML = sources
+    .map(
+      (s) => `<li class="card"><div class="card-top"><span class="card-title">${esc(s.name)}${s.readOnly ? '<span class="ro">read only</span>' : ''}</span>
+        ${s.id ? `<button class="ghost small" data-folder-remove="${s.id}">Remove</button>` : ''}</div>
+        <p class="card-desc">${esc(s.path)}</p><p class="card-desc">${s.ready} of ${s.documents} documents ready</p></li>`,
+    )
+    .join('');
+}
+$('#folder-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const path = $('#folder-input').value.trim();
+  if (!path) return;
+  const res = await api('/api/sources', { method: 'POST', json: { path } });
+  const out = await res.json();
+  if (!res.ok) return toast(out.error, 5000);
+  $('#folder-input').value = '';
+  toast(`Reading "${out.source.name}". Large folders take a while; you can keep using Sentinel.`, 6000);
+  loadFolders();
+  setTimeout(loadDocs, 2000);
+});
+$('#folder-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-folder-remove]');
+  if (!b) return;
+  if (!confirm('Stop reading this folder? Its files stay where they are; Sentinel just forgets them.')) return;
+  const res = await api(`/api/sources/${b.dataset.folderRemove}`, { method: 'DELETE' });
+  const out = await res.json();
+  toast(res.ok ? `Removed. ${out.removed} documents forgotten.` : out.error, 5000);
+  loadFolders();
+  loadDocs();
+});
+
+// ---------- Overview ----------
+const dayDiff = (iso) => Math.round((new Date(iso + 'T12:00:00') - new Date(new Date().toDateString() + ' 12:00')) / 86400000);
+const niceDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+async function loadOverview() {
+  const o = await getJSON('/api/overview');
+  const soon = o.upcoming.filter((u) => dayDiff(u.date) >= 0 && dayDiff(u.date) <= 30).length;
+  $('#due-count').textContent = soon || '';
+  $('#stats').innerHTML = [
+    [o.totals.ready || 0, 'documents ready'],
+    [o.upcoming.filter((u) => dayDiff(u.date) >= 0).length, 'dates coming up'],
+    o.analysis.pending ? [o.analysis.pending, 'still being sorted'] : ['✓', 'all sorted'],
+  ]
+    .map(([n, l]) => `<div class="stat"><b>${n}</b><span>${esc(l)}</span></div>`)
+    .join('');
+  $('#upcoming-list').innerHTML = o.upcoming.length
+    ? o.upcoming
+        .map((u) => {
+          const d = dayDiff(u.date);
+          const when = d < 0 ? `${-d} days ago` : d === 0 ? 'today' : d === 1 ? 'tomorrow' : `in ${d} days`;
+          return `<li class="card"><div class="card-top"><span class="date-big ${d < 0 ? 'past' : d <= 30 ? 'soon' : ''}">${esc(niceDate(u.date))}</span><span class="card-title">${esc(u.label)}</span></div>
+          <p class="card-desc">${esc(when)} · ${esc(baseName(u.path))}</p>
+          <div class="card-actions">${u.reminder_id ? '<span class="badge sent">reminder set</span>' : d >= 0 ? `<button class="ghost small" data-date-remind="${u.id}">Remind me</button>` : ''}
+          <a class="ghost small" href="${fileUrl(u.doc_id)}" target="_blank" rel="noopener">Open</a>
+          <button class="ghost small" data-date-dismiss="${u.id}">Dismiss</button></div></li>`;
+        })
+        .join('')
+    : `<li class="hint">${o.analysis.pending ? 'Still reading your documents. Dates will appear here as they are found.' : 'No upcoming dates found in your documents.'}</li>`;
+  $('#type-chips').innerHTML = o.types.map((t) => `<button class="chip" data-type="${esc(t.type)}">${esc(t.type)}<b>${t.n}</b></button>`).join('') || '<span class="hint">Nothing yet.</span>';
+  $('#recent-list').innerHTML = o.recent
+    .map((r) => `<li class="card"><div class="card-top"><span class="card-title">${r.doc_type ? `<span class="doc-type">${esc(r.doc_type)}</span>` : ''}${esc(baseName(r.path))}</span></div>${r.summary ? `<p class="card-desc">${esc(r.summary)}</p>` : ''}</li>`)
+    .join('');
+}
+$('#view-overview').addEventListener('click', async (e) => {
+  const remind = e.target.closest('[data-date-remind]');
+  const dismiss = e.target.closest('[data-date-dismiss]');
+  const chip = e.target.closest('[data-type]');
+  if (remind) {
+    const res = await api(`/api/dates/${remind.dataset.dateRemind}/remind`, { method: 'POST' });
+    const out = await res.json();
+    toast(res.ok ? `Reminder set for ${whenText(out.due_at)}` : out.error, 5000);
+    loadOverview();
+  } else if (dismiss) {
+    await api(`/api/dates/${dismiss.dataset.dateDismiss}/dismiss`, { method: 'POST' });
+    loadOverview();
+  } else if (chip) {
+    document.querySelector('.tab[data-view=docs]').click();
+    await loadDocs();
+    $('#type-filter').value = chip.dataset.type === 'not yet sorted' ? '' : chip.dataset.type;
+    renderDocs();
+  }
+});
 $('#doc-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('button[data-act]');
   if (!btn) return;
@@ -724,6 +832,7 @@ mic.addEventListener('pointerup', () => {
     if ($('#view-docs').classList.contains('active')) loadDocs();
   }, 15000);
   loadDocs();
+  loadOverview().catch(() => {});
   if (state.conversationId) openConversation(state.conversationId).catch(() => localStorage.removeItem('sentinel.conv'));
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();

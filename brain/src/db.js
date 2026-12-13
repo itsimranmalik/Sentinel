@@ -119,7 +119,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
 `);
 
 // Columns added after v1. ALTER TABLE fails harmlessly if the column already exists.
-for (const sql of ['ALTER TABLE messages ADD COLUMN extra TEXT']) {
+db.exec(`
+CREATE TABLE IF NOT EXISTS doc_dates (
+  id          INTEGER PRIMARY KEY,
+  doc_id      INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  label       TEXT NOT NULL,
+  date        TEXT NOT NULL,             -- YYYY-MM-DD
+  kind        TEXT,                      -- renewal | expiry | due | appointment | other
+  reminder_id INTEGER,
+  dismissed   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS doc_dates_date ON doc_dates(date);
+`);
+for (const sql of [
+  'ALTER TABLE messages ADD COLUMN extra TEXT',
+  'ALTER TABLE documents ADD COLUMN doc_type TEXT',
+  'ALTER TABLE documents ADD COLUMN summary TEXT',
+  'ALTER TABLE documents ADD COLUMN tags TEXT',
+  'ALTER TABLE documents ADD COLUMN facts_at TEXT',
+]) {
   try {
     db.exec(sql);
   } catch {}

@@ -46,6 +46,10 @@ export const config = {
   accessToken: process.env.ACCESS_TOKEN || '',
 
   logLevel: process.env.LOG_LEVEL || 'info',
+  // Reads each new document once to note its type, a short summary and key dates (renewals, expiries).
+  analyzeEnabled: bool(process.env.ANALYZE_ENABLED, true),
+  // Web search: "searxng" (your own, used on the NAS) or "duckduckgo" (no setup, used on the laptop).
+  webProvider: (process.env.WEB_PROVIDER || 'searxng').toLowerCase(),
   timezone: process.env.TZ || 'Europe/London',
 
   // OCR for scanned PDFs and photos of documents (tesseract, runs on the NAS).
@@ -73,5 +77,9 @@ export const config = {
   forgeOutputFolder: process.env.FORGE_OUTPUT_FOLDER || 'Forge Outputs',
 };
 
-export const SUPPORTED_EXT = new Set(['.pdf', '.docx', '.txt', '.md', '.markdown', '.csv', '.json', '.log', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp']);
+export const SUPPORTED_EXT = new Set([
+  '.pdf', '.docx', '.txt', '.md', '.markdown', '.csv', '.json', '.log',
+  '.xlsx', '.xlsm', '.pptx', '.odt', '.ods', '.odp', '.html', '.htm', '.eml', '.rtf', '.epub',
+  '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp',
+]);
 export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp']);

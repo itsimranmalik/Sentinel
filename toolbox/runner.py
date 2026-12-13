@@ -5,8 +5,11 @@ Runs Skill Forge recipes on copies of files. This container has no network acces
 /jobs and /tmp. Every recipe is checked again here before anything runs, and each
 step runs one allowlisted program directly, never through a shell.
 """
+import glob
 import json
 import os
+import pathlib
+import tempfile
 import re
 import shutil
 import socket
@@ -30,7 +33,49 @@ TOOLS = {
 TOKENS = ["{input}", "{inputs}", "{output}", "{outdir}", "{outprefix}", "{outbase}"]
 BAD_CHARS = re.compile(r"[`;|&\n\r]|\$\(|\.\.|~")
 BAD_PREFIX = re.compile(r"^(msl|ephemeral|url|http|https|ftp|file|text|label|caption|inline|vid|pango|mvg|@)", re.I)
-SAFE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp/home", "TMPDIR": "/tmp", "LANG": "C.UTF-8"}
+WINDOWS = os.name == "nt"
+TMP = tempfile.gettempdir()
+HOME = os.path.join(TMP, "sentinel-toolbox-home")
+if WINDOWS:
+    # Windows tools need a few system variables to start; nothing else from your environment is passed on.
+    SAFE_ENV = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES", "PROGRAMDATA") if k in os.environ}
+    SAFE_ENV.update({"TEMP": TMP, "TMP": TMP, "USERPROFILE": HOME, "APPDATA": HOME, "LOCALAPPDATA": HOME, "HOME": HOME})
+else:
+    SAFE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": HOME, "TMPDIR": TMP, "LANG": "C.UTF-8"}
+
+PF = [os.environ.get("PROGRAMFILES", r"C:\Program Files"), os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")]
+WINGET = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages")
+# Where each tool lives. On Windows, ImageMagick is "magick" (Windows has its own unrelated convert.exe).
+CANDIDATES = {
+    "gs": (["gswin64c", "gs"], [r"{pf}\gs\*\bin\gswin64c.exe"]),
+    "qpdf": (["qpdf"], [r"{pf}\qpdf*\bin\qpdf.exe", r"{wg}\QPDF.QPDF*\*\bin\qpdf.exe"]),
+    "pdftoppm": (["pdftoppm"], [r"{wg}\oschwartz10612.Poppler*\poppler-*\Library\bin\pdftoppm.exe"]),
+    "pdftotext": (["pdftotext"], [r"{wg}\oschwartz10612.Poppler*\poppler-*\Library\bin\pdftotext.exe"]),
+    "convert": (["magick"] if WINDOWS else ["convert", "magick"], [r"{pf}\ImageMagick*\magick.exe"]),
+    "pandoc": (["pandoc"], [r"{pf}\Pandoc\pandoc.exe", r"{wg}\JohnMacFarlane.Pandoc*\pandoc*\pandoc.exe"]),
+    "ffmpeg": (["ffmpeg"], [r"{wg}\Gyan.FFmpeg*\ffmpeg-*\bin\ffmpeg.exe"]),
+    "soffice": (["soffice"], [r"{pf}\LibreOffice\program\soffice.exe"]),
+    "tesseract": (["tesseract"], [r"{pf}\Tesseract-OCR\tesseract.exe"]),
+}
+_found = {}
+
+
+def find_tool(tool):
+    if tool in _found:
+        return _found[tool]
+    names, patterns = CANDIDATES.get(tool, ([TOOLS.get(tool, tool)], []))
+    path = next((shutil.which(n) for n in names if shutil.which(n)), None)
+    if not path and WINDOWS:
+        for pat in patterns:
+            for pf in PF:
+                hits = sorted(glob.glob(pat.format(pf=pf, wg=WINGET)))
+                if hits:
+                    path = hits[-1]
+                    break
+            if path:
+                break
+    _found[tool] = path
+    return path
 
 
 def check(recipe):
@@ -81,7 +126,7 @@ def run_job(job, inputs, recipe):
     in_dir, work, out_dir = os.path.join(root, "in"), os.path.join(root, "work"), os.path.join(root, "out")
     os.makedirs(work, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
-    os.makedirs("/tmp/home", exist_ok=True)
+    os.makedirs(HOME, exist_ok=True)
     files = []
     for name in inputs:
         if "/" in name or name.startswith("."):
@@ -110,15 +155,18 @@ def run_job(job, inputs, recipe):
             for k, v in subs.items():
                 a = a.replace(k, v)
             args.append(a)
-        cmd = [shutil.which(TOOLS[step["tool"]]) or TOOLS[step["tool"]]]
+        exe = find_tool(step["tool"])
+        if not exe:
+            return {"ok": False, "log": "\n".join(log + [f"{step['tool']} is not installed. Run Install-Sentinel.ps1 and choose the Skill Forge tools."])}
+        cmd = [exe]
         if step["tool"] == "soffice":
-            cmd.append("-env:UserInstallation=file:///tmp/lo-profile")
+            cmd.append("-env:UserInstallation=" + pathlib.Path(TMP, "sentinel-lo-profile").as_uri())
         cmd += args
         log.append("$ " + " ".join([step["tool"]] + step["args"]))
         try:
             p = subprocess.run(cmd, cwd=work, env=SAFE_ENV, capture_output=True, text=True, timeout=STEP_TIMEOUT)
         except FileNotFoundError:
-            return {"ok": False, "log": "\n".join(log + [f"{step['tool']} is not installed in the toolbox"])}
+            return {"ok": False, "log": "\n".join(log + [f"{step['tool']} could not be started"])}
         except subprocess.TimeoutExpired:
             return {"ok": False, "log": "\n".join(log + [f"step {n} took longer than {STEP_TIMEOUT} seconds"])}
         tail = (p.stdout + p.stderr).strip().splitlines()[-15:]
@@ -165,8 +213,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            tools = {k: bool(shutil.which(v)) for k, v in TOOLS.items()}
-            self._send(200, {"ok": True, "tools": tools, "network": "isolated" if network_isolated() else "OPEN"})
+            tools = {k: bool(find_tool(k)) for k in TOOLS}
+            mode = "docker" if os.path.exists("/.dockerenv") else "local"
+            self._send(200, {"ok": True, "tools": tools, "mode": mode, "network": "isolated" if network_isolated() else ("not isolated (laptop mode)" if mode == "local" else "OPEN")})
         else:
             self._send(404, {"error": "not found"})
 
@@ -185,6 +234,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8090"))
-    print(f"[toolbox] listening on {port}, network {'isolated' if network_isolated() else 'OPEN (check docker-compose)'}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    port = int(os.environ.get("TOOLBOX_PORT", os.environ.get("PORT", "8090")))
+    host = os.environ.get("TOOLBOX_HOST", "0.0.0.0")
+    print(f"[toolbox] listening on {host}:{port}, network {'isolated' if network_isolated() else 'OPEN (check docker-compose)'}", flush=True)
+    ThreadingHTTPServer((host, port), Handler).serve_forever()

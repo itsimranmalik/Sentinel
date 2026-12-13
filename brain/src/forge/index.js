@@ -15,6 +15,7 @@ import { db, audit } from '../db.js';
 import { chatJSON } from '../ollama.js';
 import { webSearch } from '../skills/web.js';
 import { vaultPath } from '../rag/ingest.js';
+import { matchDocuments, namedDocuments } from '../docmatch.js';
 import { TOOLS, BUILT_IN, checkRecipe } from './recipes.js';
 
 const q = {
@@ -29,7 +30,6 @@ const q = {
   runs: db.prepare('SELECT r.*, s.name AS skill_name FROM forge_runs r JOIN forge_skills s ON s.id = r.skill_id ORDER BY r.id DESC LIMIT 50'),
   waitingRuns: db.prepare(`SELECT * FROM forge_runs WHERE skill_id = ? AND status = 'awaiting_approval'`),
   setRun: db.prepare(`UPDATE forge_runs SET status = ?, outputs = ?, log = ?, finished_at = CASE WHEN ? IN ('done', 'failed', 'rejected') THEN datetime('now') ELSE finished_at END WHERE id = ?`),
-  docs: db.prepare(`SELECT path FROM documents ORDER BY updated_at DESC`),
   audit: db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT 200'),
 };
 
@@ -48,35 +48,9 @@ export const looksLikeForge = (text) =>
 
 // ---------- Finding the files the request names ----------
 function resolveFiles(names, message) {
-  const docs = q.docs.all().map((d) => d.path);
-  // Uploaded or copied files that aren't indexed (e.g. images when OCR is off) still count.
-  const norm = (s) => s.toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const found = [];
-  const wanted = names.length ? names : [message];
-  for (const want of wanted) {
-    const w = norm(String(want));
-    if (!w) continue;
-    let best = null;
-    let bestScore = 0;
-    for (const p of docs) {
-      const base = norm(path.basename(p));
-      let score = 0;
-      if (base === w) score = 100;
-      else if (w.includes(base) && base.length > 3) score = 50 + base.length;
-      else if (base.includes(w) && w.length > 3) score = 40 + w.length;
-      else {
-        const words = w.split(' ').filter((x) => x.length > 2);
-        const hits = words.filter((x) => base.includes(x)).length;
-        if (hits) score = (hits / Math.max(words.length, 1)) * 30;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        best = p;
-      }
-    }
-    if (best && bestScore >= 15 && !found.includes(best)) found.push(best);
-  }
-  return found;
+  const byName = matchDocuments(names, '', { limit: 10 });
+  const found = byName.length ? byName : namedDocuments(message, { limit: 5 }).filter((m) => m.score >= 30);
+  return found.map((m) => m.key);
 }
 
 // ---------- Drafting a new skill ----------
@@ -311,7 +285,7 @@ export async function toolboxStatus() {
   try {
     const res = await fetch(`${config.forgeUrl}/health`, { signal: AbortSignal.timeout(3000) });
     const j = await res.json();
-    return { enabled: true, online: true, tools: j.tools, network: j.network };
+    return { enabled: true, online: true, tools: j.tools, network: j.network, mode: j.mode };
   } catch (err) {
     return { enabled: true, online: false, error: err.cause?.code || err.message };
   }

@@ -20,6 +20,14 @@ When the laptop is asleep, the app still opens, keyword search still finds passa
 
 ## Features
 
+New in 3.0:
+
+- **Folders.** Add whole folders (Documents tab, Folders). Sentinel reads everything inside, keeps up with changes, and never changes or deletes files there.
+- **More file types.** Excel, PowerPoint, OpenDocument, web pages, saved emails (.eml), RTF and EPUB, as well as PDF, Word, text and scans.
+- **Overview tab.** Every document is sorted by type with a short summary, and renewal, expiry and due dates are picked out so you can turn them into reminders with one tap.
+- **Smarter answers.** "Summarise the Admiral policy", "compare A.pdf and B.pdf", "what documents do I have about the house", and follow up questions that remember what you were talking about.
+- **Laptop mode does more.** Web search (DuckDuckGo) and the Skill Forge now work on a Windows laptop without Docker, and Install Sentinel.cmd sets up autostart, phone access, the Forge tools and voice.
+
 - **Documents.** PDF, Word, text, Markdown, CSV, JSON, and photos or scans (PNG, JPG, TIFF, WebP) via OCR. Indexed automatically when added, changed or deleted.
 - **Answers with citations.** Hybrid search by meaning (sqlite-vec) and exact words (SQLite full text). Tap a citation to see the passage or open the file at that page.
 - **Web.** Ask about news, weather or prices, or paste a link to have a page summarised. Uses your own SearXNG.
@@ -42,9 +50,16 @@ Clear cases are recognised without AI: `/web ...`, `/docs ...`, `/do ...`, "remi
 
 ## Laptop mode (no NAS, no Docker)
 
-To run everything on one Windows laptop, keep the Sentinel folder anywhere (for example on the Desktop) and double click **Start Sentinel.cmd**. It installs Node.js if needed, installs the packages, pulls the two Ollama models if they're missing, and opens http://localhost:8080. Documents go in the `vault` folder next to it. Settings are in `laptop.env`.
+To run everything on one Windows laptop, keep the Sentinel folder anywhere (for example on the Desktop) and double click **Start Sentinel.cmd**. It installs Node.js if needed, installs the packages, starts Ollama and pulls the two models if they're missing, and opens http://localhost:8080. Documents go in the `vault` folder next to it, or add your own folders in the app. Settings are in `laptop.env`.
 
-Laptop mode covers documents, citations, reminders, voice and Telegram. Web search and the Skill Forge need Docker, so they're off. OCR works if Tesseract is installed (`winget install UB-Mannheim.TesseractOCR`).
+Then run **Install Sentinel.cmd** once (right click, Run as administrator). Each step asks first:
+
+1. Autostart when you sign in, plus a "Sentinel app" shortcut on the desktop
+2. Skill Forge tools through winget (Python, Ghostscript, qpdf, ImageMagick, Poppler, pandoc, Tesseract, optionally LibreOffice and FFmpeg)
+3. Phone access over Tailscale: firewall rule, an app password, and an https address so the phone microphone works
+4. Voice (Whisper and Piper)
+
+**Stop Sentinel.cmd** stops it. In laptop mode web search uses DuckDuckGo (only your question is sent), and the Skill Forge toolbox runs on the laptop itself: it still never uses a shell, only works on copies and needs your approval for new skills, but unlike the Docker sandbox it isn't cut off from the network.
 
 ## Setup on a NAS
 
@@ -149,6 +164,10 @@ Logs: `docker compose logs --tail 200 brain`. Health: `http://<NAS address>:8080
 | POST | /api/voice/stt, /api/voice/tts | Speech to text (multipart `file`), text to speech (`{ text }`, returns WAV) |
 | GET, POST | /api/reminders | List, add (`{ text }`) |
 | POST | /api/reminders/:id/done, /cancel | Close a reminder |
+| GET, POST, DELETE | /api/sources[/:id] | Folders Sentinel reads (`{ path, name }` to add) |
+| GET | /api/overview | Coming up dates, library by type, recent documents |
+| POST | /api/dates/:id/remind, /dismiss | Turn a found date into a reminder, or hide it |
+| POST | /api/documents/:id/reanalyze | Sort a document again |
 | GET | /api/forge/skills, /runs, /audit | Skill Forge state |
 | POST | /api/forge/skills/:id/approve, /reject, /disable | Owner decisions |
 

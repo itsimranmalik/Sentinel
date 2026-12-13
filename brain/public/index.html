@@ -34,6 +34,7 @@
 
   <nav class="tabs" role="tablist">
     <button role="tab" class="tab active" data-view="chat" aria-selected="true">Ask</button>
+    <button role="tab" class="tab" data-view="overview" aria-selected="false">Overview <span class="count alert" id="due-count"></span></button>
     <button role="tab" class="tab" data-view="docs" aria-selected="false">Documents <span class="count" id="doc-count"></span></button>
     <button role="tab" class="tab" data-view="skills" aria-selected="false">Skills <span class="count alert" id="skill-count"></span></button>
     <button role="tab" class="tab" data-view="reminders" aria-selected="false">Reminders</button>
@@ -75,10 +76,33 @@
         </label>
         <button class="ghost" id="btn-rescan">Rescan vault</button>
       </div>
-      <p class="hint">PDF, Word, text and Markdown files. You can also copy files straight into the vault folder on the NAS.</p>
-      <input class="filter" id="doc-filter" type="search" placeholder="Filter documents" aria-label="Filter documents">
+      <p class="hint">PDF, Word, Excel, PowerPoint, OpenDocument, text, Markdown, web pages, saved emails, RTF, EPUB, and scans or photos (with OCR). Uploads go into the vault.</p>
+      <details class="folders" id="folders">
+        <summary>Folders Sentinel reads <span class="count" id="folder-count"></span></summary>
+        <ul class="card-list" id="folder-list"></ul>
+        <form class="reminder-form" id="folder-form">
+          <input id="folder-input" placeholder="C:\Users\you\Documents" aria-label="Folder path" autocomplete="off">
+          <button class="primary" type="submit">Add folder</button>
+        </form>
+        <p class="hint">Sentinel reads added folders and everything inside them, and keeps up with changes. It never changes, moves or deletes files there. Paste the folder path from File Explorer (click the address bar, then copy).</p>
+      </details>
+      <div class="filters">
+        <input class="filter" id="doc-filter" type="search" placeholder="Filter documents" aria-label="Filter documents">
+        <select class="filter" id="type-filter" aria-label="Filter by type"><option value="">All types</option></select>
+      </div>
       <ul class="doc-list" id="doc-list"></ul>
     </section>
+    <section class="view" id="view-overview">
+      <div class="stats" id="stats"></div>
+      <h2 class="section">Coming up</h2>
+      <p class="hint">Renewals, expiries and due dates Sentinel spotted in your documents. Check the document before acting on a date.</p>
+      <ul class="card-list" id="upcoming-list"></ul>
+      <h2 class="section">Your library</h2>
+      <div class="chips" id="type-chips"></div>
+      <h2 class="section">Recently added</h2>
+      <ul class="card-list" id="recent-list"></ul>
+    </section>
+
     <section class="view" id="view-skills">
       <p class="hint">Skills do things to your files inside a sandbox with no internet access, always on copies. New skills Sentinel writes itself wait here for your approval before they touch anything. Ask in chat, for example "merge the two council tax PDFs".</p>
       <div class="sandbox-status" id="sandbox-status"></div>
