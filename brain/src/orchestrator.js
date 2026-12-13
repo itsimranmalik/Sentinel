@@ -32,7 +32,7 @@ Rules:
 - Today is {{DATE}}.`;
 
 const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Reply with JSON only: {"route": "documents" | "web" | "forge"}.
-- "documents": anything about the owner's own life, files, bills, policies, letters, records, or general chat. This is the default.
+- "documents": anything about the owner's own life, files, bills, budgets, policies, letters, records, or general chat. Anything with "my", "our" or "I" is about their own documents. This is the default.
 - "web": needs current public information from the internet: news, weather, prices, opening times, public facts that change, or the owner asks to search the web.
 - "forge": asks to DO something to one of their files: compress, merge, convert, rotate, split, OCR.
 When unsure, choose "documents".`;
@@ -69,6 +69,10 @@ async function route(message) {
     const named = namedDocuments(m).filter((d) => d.score >= 40);
     if (named.length) return { route: 'focused', text: m, docs: named.slice(0, 4).map((d) => d.key) };
   }
+  // Questions about the owner's own things stay on their documents unless they ask for the web.
+  const personal = /\b(my|mine|our|ours|i have|i've|ive got|do i|did i|am i|me)\b/i.test(m);
+  const wantsWeb = /\b(search|google|look up online|on the web|online|internet|news|weather|forecast|latest|today's|price of|share price|exchange rate)\b/i.test(m);
+  if (personal && !wantsWeb && !(config.forgeEnabled && looksLikeForge(m))) return { route: 'documents', text: m };
   // Ask the model only when the cheap checks can't tell.
   const s = await ollamaStatus();
   if (!s.online) return { route: 'documents', text: m };
@@ -263,14 +267,28 @@ async function focusedSkill({ text, history, docs }, emit, signal) {
 }
 
 // "What documents do I have about the house?": lists matching documents with their summaries.
+const allDocs = db.prepare(`SELECT path, doc_type, summary, tags FROM documents WHERE status = 'ready'`);
 async function librarySkill({ text }, emit, signal) {
-  const { passages, mode } = await retrieve(text.replace(/^\s*\/library\s*/i, ''), { k: 15 });
-  const byDoc = new Map();
-  for (const p of passages) if (!byDoc.has(p.path)) byDoc.set(p.path, p);
-  const docsFound = [...byDoc.keys()].slice(0, 10);
+  const query = text.replace(/^\s*\/library\s*/i, '');
+  const { passages, mode } = await retrieve(query, { k: 15 });
+  // Candidates: documents whose passages match, plus documents whose summary, tags, type or name match the words.
+  // In a small library every document is a candidate and the model picks.
+  const docs = allDocs.all();
+  const words = (query.toLowerCase().match(/[a-z0-9]{3,}/g) || []).filter((w) => !/^(what|which|documents?|files?|have|about|show|list|the|for|from|any|got|are|there|papers?)$/.test(w));
+  const scored = new Map();
+  for (const p of passages) scored.set(p.path, (scored.get(p.path) || 0) + 2);
+  for (const d of docs) {
+    const hay = `${d.path} ${d.doc_type || ''} ${d.summary || ''} ${d.tags || ''}`.toLowerCase();
+    const hits = words.filter((w) => hay.includes(w)).length;
+    if (hits) scored.set(d.path, (scored.get(d.path) || 0) + hits * 3);
+    else if (docs.length <= 60 && !scored.has(d.path)) scored.set(d.path, 0.5);
+  }
+  const docsFound = [...scored.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k]) => k);
+  const byPath = new Map(docs.map((d) => [d.path, d]));
   const sources = docsFound.map((key, i) => {
-    const r = docRow.get(key) || {};
-    return { n: i + 1, kind: 'doc', path: key, page: null, label: path.basename(key), excerpt: r.summary || byDoc.get(key).text.slice(0, 400), type: r.doc_type };
+    const r = byPath.get(key) || {};
+    const pas = passages.find((p) => p.path === key);
+    return { n: i + 1, kind: 'doc', path: key, page: null, label: path.basename(key), excerpt: r.summary || pas?.text.slice(0, 400) || '', type: r.doc_type };
   });
   emit('meta', { sources, mode: 'library' });
   if (!sources.length) {
@@ -286,7 +304,7 @@ async function librarySkill({ text }, emit, signal) {
   const catalogue = sources.map((s) => `[${s.n}] ${s.label}${s.type ? ` (${s.type})` : ''}: ${s.excerpt}`).join('\n');
   const content = await streamAnswer(
     [
-      { role: 'system', content: `You help the owner find their own documents. Using only the catalogue below, list the documents that fit the request as a short bulleted list: file name, then a few words on what it is, then its number in brackets like [1]. Leave out ones that don't fit. British English.` },
+      { role: 'system', content: `You help the owner find their own documents. Using only the catalogue below, list every document that fits the request as a short bulleted list: file name, then a few words on what it is, then its number in brackets like [1]. Think broadly: for "the house" include bills, insurance, boiler, gas, council tax, mortgage and utilities. Leave out ones that clearly don't fit. British English.` },
       { role: 'user', content: `Catalogue:\n${catalogue}\n\nRequest: ${text}` },
     ],
     emit,
