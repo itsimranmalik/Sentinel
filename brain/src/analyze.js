@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { config } from './config.js';
 import { db } from './db.js';
-import { chatJSON, status as ollamaStatus, OllamaUnavailable } from './ollama.js';
+import { chatJSON, background, Preempted, status as ollamaStatus, OllamaUnavailable } from './ollama.js';
 import { ingestState } from './rag/ingest.js';
 
 export const DOC_TYPES = [
@@ -51,8 +51,8 @@ function dateAppearsIn(iso, text) {
   );
 }
 
-export async function analyzeOne(doc) {
-  const text = q.chunks.all(doc.id).map((c) => c.text).join('\n\n').slice(0, 6000);
+export async function analyzeOne(doc, signal) {
+  const text = q.chunks.all(doc.id).map((c) => c.text).join('\n\n').slice(0, 4500);
   if (!text.trim()) {
     q.skip.run(doc.id);
     return;
@@ -62,7 +62,8 @@ export async function analyzeOne(doc) {
       { role: 'system', content: PROMPT },
       { role: 'user', content: `File name: ${path.basename(doc.path)}\nToday: ${new Date().toISOString().slice(0, 10)}\n\n<document>\n${text}\n</document>` },
     ],
-    { timeoutMs: 180000 },
+    // A smaller context keeps the model on a 6 GB graphics card, which is several times faster.
+    { timeoutMs: 300000, signal, numCtx: 4096 },
   );
   const type = DOC_TYPES.includes(String(out.type).toLowerCase()) ? String(out.type).toLowerCase() : 'other';
   const summary = String(out.summary || '').replace(/\s+/g, ' ').slice(0, 400);
@@ -100,9 +101,9 @@ export function startAnalyzer() {
         if (!doc) break;
         analyzeState.current = doc.path;
         try {
-          await analyzeOne(doc);
+          await background((signal) => analyzeOne(doc, signal));
         } catch (err) {
-          if (err instanceof OllamaUnavailable) break;
+          if (err instanceof Preempted || err instanceof OllamaUnavailable) break; // try again in a quiet moment
           analyzeState.lastError = `${doc.path}: ${err.message}`;
           q.skip.run(doc.id); // don't retry forever on a document the model can't handle
         }

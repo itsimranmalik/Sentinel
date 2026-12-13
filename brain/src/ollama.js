@@ -8,6 +8,31 @@ export class OllamaUnavailable extends Error {
   }
 }
 
+export class Preempted extends Error {
+  constructor() {
+    super('Background work paused for a foreground request');
+    this.name = 'Preempted';
+  }
+}
+
+// Background work (sorting documents) gives way at once to anything the owner is waiting for.
+let bg = null;
+export async function background(fn) {
+  const ctrl = new AbortController();
+  bg = ctrl;
+  try {
+    return await fn(ctrl.signal);
+  } finally {
+    if (bg === ctrl) bg = null;
+  }
+}
+function preempt() {
+  if (bg) {
+    bg.abort(new Preempted());
+    bg = null;
+  }
+}
+
 async function call(pathname, body, { timeoutMs = config.ollamaTimeoutMs, signal } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
@@ -26,6 +51,7 @@ async function call(pathname, body, { timeoutMs = config.ollamaTimeoutMs, signal
     }
     return res;
   } catch (err) {
+    if (signal?.aborted && signal.reason instanceof Preempted) throw signal.reason;
     if (err.name === 'AbortError' || err.cause?.code || /fetch failed|timeout|ECONN|EHOSTUNREACH/i.test(String(err.message))) {
       throw new OllamaUnavailable(`Can't reach Ollama at ${config.ollamaUrl} (${err.cause?.code || err.message})`);
     }
@@ -64,6 +90,7 @@ const isNomic = () => config.embedModel.startsWith('nomic-embed');
 const prefix = (kind, text) => (isNomic() ? `${kind === 'query' ? 'search_query' : 'search_document'}: ${text}` : text);
 
 export async function embed(texts, kind = 'document') {
+  preempt();
   const out = [];
   const batchSize = 16;
   for (let i = 0; i < texts.length; i += batchSize) {
@@ -80,6 +107,7 @@ export async function embed(texts, kind = 'document') {
 
 // Streams the answer token by token. onToken is called for each piece of text.
 export async function chatStream(messages, onToken, { signal } = {}) {
+  preempt();
   const res = await call(
     '/api/chat',
     { model: config.chatModel, messages, stream: true, options: { temperature: 0.2, num_ctx: config.numCtx } },
@@ -108,8 +136,9 @@ export async function chatStream(messages, onToken, { signal } = {}) {
 }
 
 // One shot JSON answer, used for routing and for drafting forge recipes.
-export async function chatJSON(messages, { timeoutMs = 60000 } = {}) {
-  const res = await call('/api/chat', { model: config.chatModel, messages, stream: false, format: 'json', options: { temperature: 0, num_ctx: config.numCtx } }, { timeoutMs });
+export async function chatJSON(messages, { timeoutMs = 60000, signal, numCtx = config.numCtx } = {}) {
+  if (!signal) preempt();
+  const res = await call('/api/chat', { model: config.chatModel, messages, stream: false, format: 'json', options: { temperature: 0, num_ctx: numCtx } }, { timeoutMs, signal });
   const json = await res.json();
   const text = json.message?.content || '{}';
   try {
