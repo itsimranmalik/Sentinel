@@ -40,7 +40,13 @@ Clear cases are recognised without AI: `/web ...`, `/docs ...`, `/do ...`, "remi
 - The Skill Forge sandbox sits on a Docker network marked internal, so it has no route to the internet or your home network. It runs read only, with no Linux capabilities, limited memory and processes, and only sees copies of the files for each job.
 - Every skill drafted, approved, rejected or run is written to the audit log (Skills tab).
 
-## Setup
+## Laptop mode (no NAS, no Docker)
+
+To run everything on one Windows laptop, keep the Sentinel folder anywhere (for example on the Desktop) and double click **Start Sentinel.cmd**. It installs Node.js if needed, installs the packages, pulls the two Ollama models if they're missing, and opens http://localhost:8080. Documents go in the `vault` folder next to it. Settings are in `laptop.env`.
+
+Laptop mode covers documents, citations, reminders, voice and Telegram. Web search and the Skill Forge need Docker, so they're off. OCR works if Tesseract is installed (`winget install UB-Mannheim.TesseractOCR`).
+
+## Setup on a NAS
 
 You need the laptop with Ollama, a NAS that runs Docker with SSH on, and Tailscale on the laptop, NAS and phone. The full step by step guide for non technical readers is the Sentinel setup guide; the short version is below.
 

@@ -4,9 +4,11 @@ data/*
 !data/.gitkeep
 vault/*
 !vault/.gitkeep
+!vault/Welcome to Sentinel.md
 *.log
 jobs/*
 !jobs/.gitkeep
 voice/.venv/
 voice/voices/
 __pycache__/
+laptop.env

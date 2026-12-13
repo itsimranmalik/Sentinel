@@ -1,5 +1,17 @@
 // Central configuration. Every value comes from the environment (.env via docker compose).
+import fs from 'node:fs';
 import path from 'node:path';
+
+// Load settings from an .env file when not running under Docker (for example on a Windows laptop).
+// Values already set in the environment win.
+for (const file of [process.env.ENV_FILE, path.resolve('.env'), path.resolve('..', '.env')].filter(Boolean)) {
+  if (!fs.existsSync(file)) continue;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+  break;
+}
 
 const num = (v, d) => (v === undefined || v === '' ? d : Number(v));
 const bool = (v, d) => (v === undefined || v === '' ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
