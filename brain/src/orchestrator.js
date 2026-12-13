@@ -18,6 +18,7 @@ You answer questions about the owner's documents using the numbered passages pro
 Rules:
 - Base answers on the passages. Cite every fact with its passage number in square brackets, like [1] or [2][3].
 - If the passages don't contain the answer, say so plainly. Don't invent details, dates, amounts or names.
+- If the passages have nothing to do with the question, reply with exactly NOT_IN_DOCUMENTS and nothing else.
 - If the passages only partly answer, answer from them first, then add general knowledge clearly marked as not from their documents.
 - Earlier answers in this conversation may have come from the web and may be wrong; prefer the passages.
 - Be concise and direct. Use short paragraphs or a short list. British English.
@@ -130,16 +131,7 @@ async function documentsSkill({ text, history }, emit, signal) {
     query = await standaloneQuery(text, history);
   }
   const { passages, mode } = await retrieve(query);
-  // Nothing in the documents: for a general question, say so and look on the web instead.
-  if (!passages.length && mode !== 'keyword' && config.webEnabled && !PERSONAL.test(text)) {
-    emit('token', { text: "Nothing in your documents covers this, so here's what the web says.\n\n" });
-    try {
-      const r = await webSkill({ text, history }, emit, signal);
-      return { ...r, content: "Nothing in your documents covers this, so here's what the web says.\n\n" + r.content };
-    } catch (err) {
-      if (!(err instanceof WebUnavailable)) throw err;
-    }
-  }
+  if (!passages.length && mode !== 'keyword') return notInDocuments({ text, history }, emit, signal);
   const sources = passages.map((p) => ({ n: p.n, kind: 'doc', path: p.path, page: p.page, label: docLabel(p), excerpt: p.text.slice(0, 600) }));
   emit('meta', { sources, mode });
   if (mode === 'keyword') {
@@ -150,16 +142,67 @@ async function documentsSkill({ text, history }, emit, signal) {
     return { content: msg, sources, offline: true };
   }
   const context = passages.length ? passages.map((p, i) => `[${p.n}] Source: ${docLabel(p)}\n${withNeighbours(p, i)}`).join('\n\n---\n\n') : 'No passages matched this question.';
-  const content = await streamAnswer(
+  // Hold back the first few words: if the model says the passages don't answer, nothing is shown and we go elsewhere.
+  let held = '';
+  let decided = false;
+  let notFound = false;
+  const content = await chatStream(
     [
       { role: 'system', content: DOCS_SYSTEM.replace('{{DATE}}', today()) },
       ...history.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: `Passages from my documents:\n\n${context}\n\nQuestion: ${text}` },
     ],
+    (piece) => {
+      if (decided) {
+        if (!notFound) emit('token', { text: piece });
+        return;
+      }
+      held += piece;
+      const t = held.trimStart();
+      if (t.length < 16 && 'NOT_IN_DOCUMENTS'.startsWith(t)) return;
+      decided = true;
+      notFound = t.startsWith('NOT_IN_DOC');
+      if (!notFound) emit('token', { text: held });
+    },
+    { signal },
+  );
+  if (!decided && held.trim().startsWith('NOT_IN')) notFound = true;
+  else if (!decided) emit('token', { text: held });
+  if (notFound) return notInDocuments({ text, history }, emit, signal);
+  return { content, sources };
+}
+
+// The documents don't answer: personal questions say so; general ones go to the web, or to general knowledge.
+async function notInDocuments({ text, history }, emit, signal) {
+  emit('meta', { sources: [], mode: 'none' });
+  if (PERSONAL.test(text)) {
+    const msg = "I couldn't find that in your documents. If it's in a file, add it to the vault or one of your folders and ask again.";
+    emit('token', { text: msg });
+    return { content: msg, sources: [] };
+  }
+  const note = "This isn't in your documents, so here's what the web says.\n\n";
+  if (config.webEnabled) {
+    try {
+      emit('token', { text: note });
+      const r = await webSkill({ text, history }, emit, signal);
+      return { ...r, content: note + r.content };
+    } catch (err) {
+      if (!(err instanceof WebUnavailable)) throw err;
+      emit('token', { text: "(The web search didn't work, so this is from general knowledge.)\n\n" });
+    }
+  }
+  const general = config.webEnabled ? '' : "This isn't in your documents, so this is from general knowledge.\n\n";
+  if (general) emit('token', { text: general });
+  const content = await streamAnswer(
+    [
+      { role: 'system', content: `You are Sentinel, a private assistant. Answer from general knowledge, briefly and accurately. Say if you're unsure. British English. Today is ${today()}.` },
+      ...history.slice(-4).map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: text },
+    ],
     emit,
     signal,
   );
-  return { content, sources };
+  return { content: general + content, sources: [] };
 }
 
 async function webSkill({ text, history }, emit, signal) {
