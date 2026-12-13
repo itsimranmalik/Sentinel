@@ -28,8 +28,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 Say ("Node " + (node --version))
 
 # 2. Packages for Windows (one time, or after an update)
-# better-sqlite3 has to compile its database engine for Windows. Newer npm versions skip package
-# install scripts unless they are allowed, so it is allowed explicitly here and checked afterwards.
+# The database module ships ready built for Windows; it's checked after installing all the same.
 function Test-Db { Push-Location brain; node -e "require('better-sqlite3')(':memory:').close()" 2>$null; $ok = ($LASTEXITCODE -eq 0); Pop-Location; $ok }
 $stamp = "brain\node_modules\.sentinel-installed"
 $newest = @((Get-Item brain\package-lock.json).LastWriteTime, (Get-Item brain\package.json).LastWriteTime) | Sort-Object | Select-Object -Last 1
@@ -45,7 +44,7 @@ if (-not (Test-Path $stamp) -or ($newest -gt (Get-Item $stamp).LastWriteTime) -o
     npm rebuild better-sqlite3 --foreground-scripts
     Pop-Location
   }
-  if (-not (Test-Db)) { throw "The database module didn't build. Install 'Desktop development with C++' from the Visual Studio Installer, then run this again." }
+  if (-not (Test-Db)) { throw "The database module didn't load. Delete the brain\node_modules folder and run this again." }
   New-Item -ItemType File -Force $stamp | Out-Null
 }
 
