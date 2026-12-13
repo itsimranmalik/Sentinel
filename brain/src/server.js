@@ -351,6 +351,9 @@ app.post('/api/chat', async (req, reply) => {
 // ---------- Start ----------
 const shutdown = async () => {
   await app.close().catch(() => {});
+  try {
+    fs.rmSync(path.join(config.dataDir, 'sentinel.pid'), { force: true });
+  } catch {}
   db.close();
   process.exit(0);
 };
@@ -363,6 +366,10 @@ app.log.info(`Vault: ${config.vaultDir} | Data: ${config.dataDir} | Vector searc
 app.log.info(s.online ? `Ollama online at ${config.ollamaUrl}` : `Ollama NOT reachable at ${config.ollamaUrl}: ${s.error}`);
 if (s.online && !s.chatModel.installed) app.log.warn(`Chat model ${config.chatModel} is not installed. On the laptop run: ollama pull ${config.chatModel}`);
 if (s.online && !s.embedModel.installed) app.log.warn(`Embedding model ${config.embedModel} is not installed. On the laptop run: ollama pull ${config.embedModel}`);
+// Note which process is running and when it started, so Start-Sentinel can restart it after an update.
+try {
+  fs.writeFileSync(path.join(config.dataDir, 'sentinel.pid'), String(process.pid));
+} catch {}
 startWatcher();
 startAnalyzer();
 fs.mkdirSync(config.forgeJobsDir, { recursive: true });

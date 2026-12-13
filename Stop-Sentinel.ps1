@@ -9,5 +9,4 @@ foreach ($f in "data\sentinel.pid", "data\toolbox.pid", "data\voice.pid") {
     Remove-Item $f -Force
   }
 }
-# A Sentinel started in a window stops when that window is closed.
-Write-Host "Stopped $stopped background process(es). If a Sentinel window is open, close it too."
+Write-Host "Stopped $stopped Sentinel process(es)."

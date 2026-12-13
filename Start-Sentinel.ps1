@@ -9,13 +9,30 @@ $log = Join-Path $PSScriptRoot "data\sentinel.log"
 function Say($text, $colour = "Gray") { if ($Background) { Add-Content $log "$(Get-Date -Format s) $text" } else { Write-Host $text -ForegroundColor $colour } }
 Say "Sentinel (laptop mode)" Cyan
 
-# Already running? Just open it.
-try {
-  Invoke-RestMethod http://127.0.0.1:8080/api/health -TimeoutSec 3 | Out-Null
-  Say "Sentinel is already running." Green
-  if (-not $Background) { Start-Process "http://localhost:8080" }
-  exit 0
-} catch {}
+# Already running? If the code was updated since it started, restart it; otherwise just open it.
+$pidFile = Join-Path $PSScriptRoot "data\sentinel.pid"
+$running = $false
+try { Invoke-RestMethod http://127.0.0.1:8080/api/health -TimeoutSec 3 | Out-Null; $running = $true } catch {}
+if ($running) {
+  $started = if (Test-Path $pidFile) { (Get-Item $pidFile).LastWriteTime } else { [datetime]::MinValue }
+  $newest = Get-ChildItem brain\src, brain\public, brain\package.json -Recurse -File | Sort-Object LastWriteTime | Select-Object -Last 1
+  $proc = if (Test-Path $pidFile) { Get-Process -Id ([int](Get-Content $pidFile)) -ErrorAction SilentlyContinue } else { $null }
+  if ($newest.LastWriteTime -gt $started) {
+    if ($proc) {
+      Say "Sentinel was updated. Restarting it..." Yellow
+      Stop-Process -Id $proc.Id -Force
+      Start-Sleep 2
+    } else {
+      Say "Sentinel was updated, but an older copy is running that this script can't stop. Close its window, then run Start Sentinel again." Yellow
+      if (-not $Background) { Read-Host "Press Enter to close" }
+      exit 1
+    }
+  } else {
+    Say "Sentinel is already running." Green
+    if (-not $Background) { Start-Process "http://localhost:8080" }
+    exit 0
+  }
+}
 
 # 1. Node.js
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
@@ -90,8 +107,7 @@ if (Test-Path "voice\.venv\Scripts\python.exe") {
 # 7. Start
 Set-Location brain
 if ($Background) {
-  $n = Start-Process node -ArgumentList "src/server.js" -WindowStyle Hidden -PassThru -RedirectStandardOutput "..\data\sentinel-out.log" -RedirectStandardError "..\data\sentinel-errors.log"
-  $n.Id | Set-Content "..\data\sentinel.pid"
+  Start-Process node -ArgumentList "src/server.js" -WindowStyle Hidden -RedirectStandardOutput "..\data\sentinel-out.log" -RedirectStandardError "..\data\sentinel-errors.log"
   Say "Sentinel started in the background on http://localhost:8080"
 } else {
   Say ""
