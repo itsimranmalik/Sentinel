@@ -18,7 +18,10 @@ You answer questions about the owner's documents using the numbered passages pro
 Rules:
 - Base answers on the passages. Cite every fact with its passage number in square brackets, like [1] or [2][3].
 - If the passages don't contain the answer, say so plainly. Don't invent details, dates, amounts or names.
-- If the passages have nothing to do with the question, reply with exactly NOT_IN_DOCUMENTS and nothing else.
+- Answer the question that was asked. If the passages do not answer it, reply with exactly NOT_IN_DOCUMENTS and nothing else,
+  even if they mention the same words. Example: "Where is India?" with a passport passage saying "Place of birth: Chennai, India"
+  -> NOT_IN_DOCUMENTS, because the passage mentions India but does not say where India is.
+  But "Where was I born?" with that passage -> answer from it.
 - If the passages only partly answer, answer from them first, then add general knowledge clearly marked as not from their documents.
 - Earlier answers in this conversation may have come from the web and may be wrong; prefer the passages.
 - Be concise and direct. Use short paragraphs or a short list. British English.
@@ -37,6 +40,7 @@ const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Rep
 - "forge": asks to DO something to one of their files: compress, merge, convert, rotate, split, OCR.
 - "documents": everything else, including questions about what a file says. This is the default.`;
 const WANTS_WEB = /\b(search (the )?(web|internet|online)|look (it )?up online|google|on the (web|internet)|from the internet|news|headlines|weather|forecast|latest|today'?s|this week'?s|share price|stock price|exchange rate|opening (hours|times)|live score)\b|^\s*\/web\b/i;
+const GENERAL_RE = /\b(in general|generally speaking|general knowledge|not (from|in|about) my (documents|files|docs)|not my (documents|files)|ignore my (documents|files)|don'?t (use|look at|search) my (documents|files))\b|^\s*no\b[,.!]?\s+(i|i'?m|i want|i meant|i mean|what i)\b/i;
 const PERSONAL = /\b(my|mine|our|ours|i have|i've|do i|did i|am i)\b/i;
 
 const LIBRARY_RE = /\b(what|which|list|show)\b.{0,40}\b(documents|docs|files|papers|letters|policies|bills|statements)\b.{0,30}\b(do i have|have i got|are there|about|for|from|relating|related)\b|^\s*\/library\b/i;
@@ -71,6 +75,8 @@ async function route(message) {
     const named = namedDocuments(m).filter((d) => d.score >= 40);
     if (named.length) return { route: 'focused', text: m, docs: named.slice(0, 4).map((d) => d.key) };
   }
+  // "No, I mean in general" after a documents answer: skip the documents this time.
+  if (GENERAL_RE.test(m)) return { route: 'general', text: m };
   // Documents come first. The web is used only when asked for, or when nothing in the documents matches.
   if (config.webEnabled && WANTS_WEB.test(m)) return { route: 'web', text: m.replace(/^\s*(please\s+)?(search|look up|google)\s+(the\s+)?(web|internet|online)\s+(for\s+)?/i, '') || m };
   if (!(config.forgeEnabled && looksLikeForge(m))) return { route: 'documents', text: m };
@@ -173,14 +179,14 @@ async function documentsSkill({ text, history }, emit, signal) {
 }
 
 // The documents don't answer: personal questions say so; general ones go to the web, or to general knowledge.
-async function notInDocuments({ text, history }, emit, signal) {
+async function notInDocuments({ text, history }, emit, signal, { forced = false } = {}) {
   emit('meta', { sources: [], mode: 'none' });
-  if (PERSONAL.test(text)) {
+  if (!forced && PERSONAL.test(text)) {
     const msg = "I couldn't find that in your documents. If it's in a file, add it to the vault or one of your folders and ask again.";
     emit('token', { text: msg });
     return { content: msg, sources: [] };
   }
-  const note = "This isn't in your documents, so here's what the web says.\n\n";
+  const note = forced ? "Here's what the web says.\n\n" : "This isn't in your documents, so here's what the web says.\n\n";
   if (config.webEnabled) {
     try {
       emit('token', { text: note });
@@ -191,7 +197,7 @@ async function notInDocuments({ text, history }, emit, signal) {
       emit('token', { text: "(The web search didn't work, so this is from general knowledge.)\n\n" });
     }
   }
-  const general = config.webEnabled ? '' : "This isn't in your documents, so this is from general knowledge.\n\n";
+  const general = config.webEnabled ? '' : forced ? 'From general knowledge:\n\n' : "This isn't in your documents, so this is from general knowledge.\n\n";
   if (general) emit('token', { text: general });
   const content = await streamAnswer(
     [
@@ -361,7 +367,27 @@ async function librarySkill({ text }, emit, signal) {
   return { content, sources };
 }
 
-const SKILLS = { focused: focusedSkill, library: librarySkill, documents: documentsSkill, web: webSkill, webpage: webpageSkill, reminder: reminderSkill, forge: forgeSkill };
+// The owner said not to use their documents: rewrite the question if it was a follow up, then web or general knowledge.
+async function generalSkill({ text, history }, emit, signal) {
+  let question = text;
+  if (history.length) {
+    try {
+      const out = await chatJSON(
+        [
+          { role: 'system', content: 'The user is correcting the assistant and wants a general answer, not one from their own documents. Write the question they want answered as one standalone question. Reply with JSON only: {"query": "..."}' },
+          { role: 'user', content: history.slice(-4).map((m) => `${m.role}: ${m.content.slice(0, 300)}`).join('\n') + `\nuser: ${text}` },
+        ],
+        { timeoutMs: 30000 },
+      );
+      question = String(out.query || '').trim() || text;
+    } catch (err) {
+      if (err instanceof OllamaUnavailable) throw err;
+    }
+  }
+  return notInDocuments({ text: question, history: [] }, emit, signal, { forced: true });
+}
+
+const SKILLS = { general: generalSkill, focused: focusedSkill, library: librarySkill, documents: documentsSkill, web: webSkill, webpage: webpageSkill, reminder: reminderSkill, forge: forgeSkill };
 
 // ---------- Entry point ----------
 // emit(event, data) sends server sent events: meta, status, forge, token, done.

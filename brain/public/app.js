@@ -386,7 +386,7 @@ async function send() {
           state.conversationId = data.conversationId;
           localStorage.setItem('sentinel.conv', data.conversationId);
         } else if (event === 'route') {
-          const label = { library: 'LOOKING THROUGH YOUR LIBRARY', focused: 'READING THE DOCUMENTS', web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', forge: 'PREPARING THE SANDBOX' }[data.route];
+          const label = { general: 'SEARCHING THE WEB', library: 'LOOKING THROUGH YOUR LIBRARY', focused: 'READING THE DOCUMENTS', web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', forge: 'PREPARING THE SANDBOX' }[data.route];
           if (label) bubble.innerHTML = `<span class="thinking">${label}</span>`;
         } else if (event === 'status') {
           if (!answer) bubble.innerHTML = `<span class="thinking">${esc(data.text)}</span>`;
