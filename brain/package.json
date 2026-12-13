@@ -23,5 +23,8 @@
     "mammoth": "^1.8.0",
     "pdfjs-dist": "4.10.38",
     "sqlite-vec": "^0.1.6"
+  },
+  "allowScripts": {
+    "better-sqlite3": true
   }
 }

@@ -28,14 +28,25 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 Say ("Node " + (node --version))
 
 # 2. Packages for Windows (one time, or after an update)
+# better-sqlite3 has to compile its database engine for Windows. Newer npm versions skip package
+# install scripts unless they are allowed, so it is allowed explicitly here and checked afterwards.
+function Test-Db { Push-Location brain; node -e "require('better-sqlite3')(':memory:').close()" 2>$null; $ok = ($LASTEXITCODE -eq 0); Pop-Location; $ok }
 $stamp = "brain\node_modules\.sentinel-installed"
-if (-not (Test-Path $stamp) -or ((Get-Item brain\package-lock.json).LastWriteTime -gt (Get-Item $stamp).LastWriteTime)) {
+$newest = @((Get-Item brain\package-lock.json).LastWriteTime, (Get-Item brain\package.json).LastWriteTime) | Sort-Object | Select-Object -Last 1
+if (-not (Test-Path $stamp) -or ($newest -gt (Get-Item $stamp).LastWriteTime) -or -not (Test-Db)) {
   Say "Installing Sentinel's packages (one time, about two minutes)..."
   Push-Location brain
-  if ($Background) { npm ci --omit=dev --no-audit --no-fund *>> $log } else { npm ci --omit=dev --no-audit --no-fund }
+  if ($Background) { npm ci --omit=dev --no-audit --no-fund --allow-scripts=better-sqlite3 *>> $log } else { npm ci --omit=dev --no-audit --no-fund --allow-scripts=better-sqlite3 }
   if ($LASTEXITCODE -ne 0) { Pop-Location; throw "npm install failed" }
-  New-Item -ItemType File -Force ".\node_modules\.sentinel-installed" | Out-Null
   Pop-Location
+  if (-not (Test-Db)) {
+    Say "Building the database module..."
+    Push-Location brain
+    npm rebuild better-sqlite3 --allow-scripts=better-sqlite3 --foreground-scripts
+    Pop-Location
+  }
+  if (-not (Test-Db)) { throw "The database module didn't build. Install 'Desktop development with C++' from the Visual Studio Installer, then run this again." }
+  New-Item -ItemType File -Force $stamp | Out-Null
 }
 
 # 3. Settings, and tools installed in their usual places
