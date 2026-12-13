@@ -18,7 +18,8 @@ You answer questions about the owner's documents using the numbered passages pro
 Rules:
 - Base answers on the passages. Cite every fact with its passage number in square brackets, like [1] or [2][3].
 - If the passages don't contain the answer, say so plainly. Don't invent details, dates, amounts or names.
-- You may answer general questions that need no documents, but say that the answer is not from their documents.
+- If the passages only partly answer, answer from them first, then add general knowledge clearly marked as not from their documents.
+- Earlier answers in this conversation may have come from the web and may be wrong; prefer the passages.
 - Be concise and direct. Use short paragraphs or a short list. British English.
 - Today is {{DATE}}.`;
 
@@ -31,11 +32,11 @@ Rules:
 - Be concise. British English.
 - Today is {{DATE}}.`;
 
-const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Reply with JSON only: {"route": "documents" | "web" | "forge"}.
-- "documents": anything about the owner's own life, files, bills, budgets, policies, letters, records, or general chat. Anything with "my", "our" or "I" is about their own documents. This is the default.
-- "web": needs current public information from the internet: news, weather, prices, opening times, public facts that change, or the owner asks to search the web.
+const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Reply with JSON only: {"route": "documents" | "forge"}.
 - "forge": asks to DO something to one of their files: compress, merge, convert, rotate, split, OCR.
-When unsure, choose "documents".`;
+- "documents": everything else, including questions about what a file says. This is the default.`;
+const WANTS_WEB = /\b(search (the )?(web|internet|online)|look (it )?up online|google|on the (web|internet)|from the internet|news|headlines|weather|forecast|latest|today'?s|this week'?s|share price|stock price|exchange rate|opening (hours|times)|live score)\b|^\s*\/web\b/i;
+const PERSONAL = /\b(my|mine|our|ours|i have|i've|do i|did i|am i)\b/i;
 
 const LIBRARY_RE = /\b(what|which|list|show)\b.{0,40}\b(documents|docs|files|papers|letters|policies|bills|statements)\b.{0,30}\b(do i have|have i got|are there|about|for|from|relating|related)\b|^\s*\/library\b/i;
 const FOCUS_RE = /\b(summar(y|ise|ize)|tl;?dr|overview of|compare|comparison|difference|differences|explain|what does .{1,60} say|key points|main points|go through)\b/i;
@@ -69,21 +70,15 @@ async function route(message) {
     const named = namedDocuments(m).filter((d) => d.score >= 40);
     if (named.length) return { route: 'focused', text: m, docs: named.slice(0, 4).map((d) => d.key) };
   }
-  // Questions about the owner's own things stay on their documents unless they ask for the web.
-  const personal = /\b(my|mine|our|ours|i have|i've|ive got|do i|did i|am i|me)\b/i.test(m);
-  const wantsWeb = /\b(search|google|look up online|on the web|online|internet|news|weather|forecast|latest|today's|price of|share price|exchange rate)\b/i.test(m);
-  if (personal && !wantsWeb && !(config.forgeEnabled && looksLikeForge(m))) return { route: 'documents', text: m };
-  // Ask the model only when the cheap checks can't tell.
+  // Documents come first. The web is used only when asked for, or when nothing in the documents matches.
+  if (config.webEnabled && WANTS_WEB.test(m)) return { route: 'web', text: m.replace(/^\s*(please\s+)?(search|look up|google)\s+(the\s+)?(web|internet|online)\s+(for\s+)?/i, '') || m };
+  if (!(config.forgeEnabled && looksLikeForge(m))) return { route: 'documents', text: m };
+  // Sounds like a file job ("convert", "merge"...): let the model tell a request from a question.
   const s = await ollamaStatus();
   if (!s.online) return { route: 'documents', text: m };
-  const forgeHint = config.forgeEnabled && looksLikeForge(m);
-  if (!config.webEnabled && !forgeHint) return { route: 'documents', text: m };
   try {
     const out = await chatJSON([{ role: 'system', content: ROUTER_SYSTEM }, { role: 'user', content: m }], { timeoutMs: 30000 });
-    let r = ['documents', 'web', 'forge'].includes(out.route) ? out.route : 'documents';
-    if (r === 'web' && !config.webEnabled) r = 'documents';
-    if (r === 'forge' && !config.forgeEnabled) r = 'documents';
-    return { route: r, text: m };
+    return { route: out.route === 'forge' ? 'forge' : 'documents', text: m };
   } catch {
     return { route: 'documents', text: m };
   }
@@ -135,6 +130,16 @@ async function documentsSkill({ text, history }, emit, signal) {
     query = await standaloneQuery(text, history);
   }
   const { passages, mode } = await retrieve(query);
+  // Nothing in the documents: for a general question, say so and look on the web instead.
+  if (!passages.length && mode !== 'keyword' && config.webEnabled && !PERSONAL.test(text)) {
+    emit('token', { text: "Nothing in your documents covers this, so here's what the web says.\n\n" });
+    try {
+      const r = await webSkill({ text, history }, emit, signal);
+      return { ...r, content: "Nothing in your documents covers this, so here's what the web says.\n\n" + r.content };
+    } catch (err) {
+      if (!(err instanceof WebUnavailable)) throw err;
+    }
+  }
   const sources = passages.map((p) => ({ n: p.n, kind: 'doc', path: p.path, page: p.page, label: docLabel(p), excerpt: p.text.slice(0, 600) }));
   emit('meta', { sources, mode });
   if (mode === 'keyword') {
