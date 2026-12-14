@@ -132,15 +132,52 @@ function withNeighbours(p, i) {
   return [before ? '…' + before.slice(-600) : '', p.text, after ? after.slice(0, 600) + '…' : ''].filter(Boolean).join('\n');
 }
 
+// Asking for a picture: the subject is what to search for, and the model is told plainly to draw it.
+const DIAGRAM_RE = /\b(diagram|flow ?chart|mind ?map|visuali[sz]e|as a flow)\b/i;
+const DIAGRAM_WORDS = /\b(draw|sketch|visuali[sz]e|make|create|show|give me|can you|please|(as |in )?an?|the|(flow ?|mind ?)?(diagram|chart|map)s?|flow|for|of)\b/gi;
+function diagramSubject(q) {
+  const s = q.replace(DIAGRAM_WORDS, ' ').replace(/\s+/g, ' ').trim();
+  return s.length >= 3 ? s : q;
+}
+const DIAGRAM_NUDGE = '\n\nDraw this as ONE Mermaid diagram in a ```mermaid code block (flowchart LR or TD, short labels in quotes), built from what the passages say about the subject. Do not explain how to draw diagrams or which tools to use. After the diagram, give a short numbered explanation with citations.';
+
+// Keep the prompt inside the context window, leaving room for the answer.
+const CHARS_PER_TOKEN = 3.5;
+const ANSWER_RESERVE = 1400;
+function fitPassages(passages, history, systemLen, question) {
+  const budget = Math.max(2500, (config.numCtx - ANSWER_RESERVE) * CHARS_PER_TOKEN - systemLen - question.length - 400);
+  let hist = history.slice(-6);
+  const histLen = () => hist.reduce((n, m) => n + m.content.length, 0);
+  while (hist.length && histLen() > budget * 0.25) hist = hist.slice(1);
+  let left = budget - histLen();
+  const parts = [];
+  const used = new Set();
+  passages.forEach((p, i) => {
+    if (left < 600) return;
+    let body = withNeighbours(p, i);
+    if (body.length > left) body = i < 2 ? p.text.slice(0, left) : '';
+    if (!body) return;
+    const block = `[${p.n}] Source: ${docLabel(p)}\n${body}`;
+    parts.push(block);
+    used.add(p.n);
+    left -= block.length + 7;
+  });
+  return { context: parts.join('\n\n---\n\n'), history: hist, used };
+}
+
 async function documentsSkill({ text, history }, emit, signal) {
+  const wantsDiagram = DIAGRAM_RE.test(text);
   let query = retrievalQuery(text, history);
   if ((await ollamaStatus()).online) {
     emit('status', { text: 'SEARCHING YOUR DOCUMENTS' });
     query = await standaloneQuery(text, history);
   }
+  if (wantsDiagram) query = diagramSubject(query);
   const { passages, mode } = await retrieve(query);
   if (!passages.length && mode !== 'keyword') return notInDocuments({ text, history }, emit, signal);
-  const sources = passages.map((p) => ({ n: p.n, kind: 'doc', path: p.path, page: p.page, label: docLabel(p), excerpt: p.text.slice(0, 600) }));
+  const system = DOCS_SYSTEM.replace('{{DATE}}', today());
+  const fitted = mode === 'keyword' ? null : fitPassages(passages, history, system.length, text);
+  const sources = passages.filter((p) => !fitted || fitted.used.has(p.n)).map((p) => ({ n: p.n, kind: 'doc', path: p.path, page: p.page, label: docLabel(p), excerpt: p.text.slice(0, 600) }));
   emit('meta', { sources, mode });
   if (mode === 'keyword') {
     const msg = passages.length
@@ -149,16 +186,16 @@ async function documentsSkill({ text, history }, emit, signal) {
     emit('token', { text: msg });
     return { content: msg, sources, offline: true };
   }
-  const context = passages.length ? passages.map((p, i) => `[${p.n}] Source: ${docLabel(p)}\n${withNeighbours(p, i)}`).join('\n\n---\n\n') : 'No passages matched this question.';
+  const context = fitted.context || 'No passages matched this question.';
   // Hold back the first few words: if the model says the passages don't answer, nothing is shown and we go elsewhere.
   let held = '';
   let decided = false;
   let notFound = false;
   const content = await chatStream(
     [
-      { role: 'system', content: DOCS_SYSTEM.replace('{{DATE}}', today()) },
-      ...history.map((m) => ({ role: m.role, content: m.content })),
-      { role: 'user', content: `Passages from my documents:\n\n${context}\n\nQuestion: ${text}` },
+      { role: 'system', content: system },
+      ...fitted.history.map((m) => ({ role: m.role, content: m.content })),
+      { role: 'user', content: `Passages from my documents:\n\n${context}\n\nQuestion: ${text}${wantsDiagram ? DIAGRAM_NUDGE : ''}` },
     ],
     (piece) => {
       if (decided) {
