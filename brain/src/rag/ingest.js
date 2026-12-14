@@ -14,6 +14,7 @@ import { chunkPages } from './chunk.js';
 import { VAULT, SKIP_DIRS, listSources, keyToAbs, makeKey } from '../sources.js';
 
 fs.mkdirSync(config.vaultDir, { recursive: true });
+fs.mkdirSync(path.join(config.vaultDir, config.inboxFolder), { recursive: true });
 
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 
@@ -41,7 +42,7 @@ async function sha256(file) {
 
 const q = {
   getDoc: db.prepare('SELECT * FROM documents WHERE path = ?'),
-  upsertPending: db.prepare(`INSERT INTO documents (path, status, updated_at) VALUES (?, 'pending', datetime('now'))
+  upsertPending: db.prepare(`INSERT INTO documents (path, status, updated_at, created_at) VALUES (?, 'pending', datetime('now'), datetime('now'))
     ON CONFLICT(path) DO UPDATE SET status = CASE WHEN status = 'ready' THEN status ELSE 'pending' END`),
   setStatus: db.prepare(`UPDATE documents SET status = ?, error = ?, updated_at = datetime('now') WHERE path = ?`),
   delChunks: db.prepare('DELETE FROM chunks WHERE doc_id = ?'),

@@ -21,6 +21,9 @@ import { startTelegram } from './telegram.js';
 import { listReminders, setReminderStatus, addReminder, parseReminder, startReminderLoop, onReminderDue } from './skills/reminders.js';
 import { seedBuiltIns, listSkills, listRuns, listAudit, approveSkill, rejectSkill, disableSkill, toolboxStatus, describeResult } from './forge/index.js';
 import { audit } from './db.js';
+import { PDFDocument } from 'pdf-lib';
+import { startFiler, recentFilings, undoFiling, inboxPath, FOLDER_FOR_TYPE } from './filer.js';
+import { startDigest, sendDigest, buildDigest, latestDigest, identityDocs, digestEnabled } from './digest.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const VERSION = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')).version;
@@ -112,6 +115,7 @@ app.get('/api/overview', async () => {
       `SELECT dd.id, dd.label, dd.date, dd.kind, dd.reminder_id, d.id AS doc_id, d.path, d.doc_type
        FROM doc_dates dd JOIN documents d ON d.id = dd.doc_id
        WHERE dd.dismissed = 0 AND dd.date >= date('now', '-14 days') AND dd.date <= date('now', '+180 days')
+         AND NOT (d.doc_type = 'identity' AND dd.kind = 'expiry')
        ORDER BY dd.date LIMIT 60`,
     )
     .all();
@@ -120,22 +124,36 @@ app.get('/api/overview', async () => {
     .prepare(`SELECT id, path, doc_type, summary, updated_at FROM documents WHERE status = 'ready' ORDER BY updated_at DESC LIMIT 8`)
     .all();
   const totals = db.prepare(`SELECT COUNT(*) n, SUM(status = 'ready') ready, SUM(chunks) passages FROM documents`).get();
-  return { upcoming, types, recent, totals, analysis: { enabled: config.analyzeEnabled, ...analyzeState } };
+  const inbox = db.prepare(`SELECT COUNT(*) n FROM documents WHERE path LIKE ? ESCAPE '\\' AND facts_at IS NULL AND status IN ('pending', 'indexing', 'ready')`).get(config.inboxFolder.replace(/[%_\\]/g, (c) => '\\' + c) + '/%').n;
+  return {
+    upcoming, types, recent, totals,
+    analysis: { enabled: config.analyzeEnabled, ...analyzeState },
+    ids: identityDocs(),
+    idWarnDays: config.idWarnDays,
+    digest: { enabled: digestEnabled(), time: config.digestTime, telegram: Boolean(config.telegramToken && config.telegramAllowed.length), latest: latestDigest() },
+    filing: { enabled: config.autoFile && config.analyzeEnabled, folder: config.inboxFolder, waiting: inbox, recent: recentFilings(8) },
+    duplicates: duplicateGroups().length,
+  };
 });
 
-const dateRow = db.prepare('SELECT dd.*, d.path FROM doc_dates dd JOIN documents d ON d.id = dd.doc_id WHERE dd.id = ?');
+const dateRow = db.prepare('SELECT dd.*, d.path, d.doc_type, d.title FROM doc_dates dd JOIN documents d ON d.id = dd.doc_id WHERE dd.id = ?');
 app.post('/api/dates/:id/remind', async (req, reply) => {
   const d = dateRow.get(Number(req.params.id));
   if (!d) return reply.code(404).send({ error: 'Not found' });
-  const lead = { renewal: 14, expiry: 30, due: 3, appointment: 1 }[d.kind] ?? 7;
+  // IDs take months to renew, so their reminder comes much earlier.
+  const lead = d.doc_type === 'identity' && d.kind === 'expiry' ? config.idWarnDays : ({ renewal: 14, expiry: 30, due: 3, appointment: 1 }[d.kind] ?? 7);
   const when = new Date(`${d.date}T09:00:00`);
   const target = new Date(when);
   target.setDate(target.getDate() - lead);
   const now = new Date();
-  let due = target > now ? target : when > now ? new Date(Math.max(now.getTime() + 3600000, when.getTime() - 86400000)) : null;
+  // Already inside the warning window: remind tomorrow morning (or within the hour if it's tomorrow).
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  let due = target > now ? target : when > now ? (tomorrow < when ? tomorrow : new Date(now.getTime() + 3600000)) : null;
   if (!due) return reply.code(400).send({ error: 'That date has already passed' });
   const fmt = new Date(`${d.date}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-  const r = addReminder({ text: `${d.label} on ${fmt} (${path.basename(d.path)})`, due }, 'app');
+  const r = addReminder({ text: `${d.label} on ${fmt} (${d.title || path.basename(d.path)})`, due }, 'app');
   db.prepare('UPDATE doc_dates SET reminder_id = ? WHERE id = ?').run(r.id, d.id);
   return r;
 });
@@ -163,7 +181,8 @@ app.post('/api/documents', async (req, reply) => {
       rejected.push({ name, reason: 'Unsupported file type' });
       continue;
     }
-    const dir = path.join(config.vaultDir, 'Uploads');
+    // With auto filing on, uploads go through the Inbox and are filed by type.
+    const dir = config.autoFile && config.analyzeEnabled ? inboxPath() : path.join(config.vaultDir, 'Uploads');
     await fsp.mkdir(dir, { recursive: true });
     let target = path.join(dir, name);
     for (let i = 2; fs.existsSync(target); i++) {
@@ -220,6 +239,72 @@ app.post('/api/reindex', async (req) => {
   if (req.query?.force === '1') db.prepare('UPDATE documents SET hash = NULL').run();
   const files = await syncAll();
   return { files };
+});
+
+// ---------- v4: Inbox filing, digest, duplicates, camera scans ----------
+app.get('/api/filings', async () => ({ filings: recentFilings(50), folders: FOLDER_FOR_TYPE }));
+app.post('/api/filings/:id/undo', async (req, reply) => {
+  try {
+    return await undoFiling(Number(req.params.id));
+  } catch (err) {
+    return reply.code(err.status || 500).send({ error: err.message });
+  }
+});
+
+app.get('/api/digest', async (req) => (req.query?.preview === '1' ? buildDigest() : { latest: latestDigest() }));
+app.post('/api/digest/send', async () => {
+  const d = await sendDigest({ reason: 'manual' });
+  return { text: d.text, telegram: d.telegram };
+});
+
+function duplicateGroups() {
+  return db
+    .prepare(
+      `SELECT hash, json_group_array(json_object('id', id, 'path', path, 'size', size)) AS docs
+       FROM documents WHERE hash IS NOT NULL AND status IN ('ready', 'empty') GROUP BY hash HAVING COUNT(*) > 1 ORDER BY MAX(size) DESC`,
+    )
+    .all()
+    .map((g) => ({ hash: g.hash, docs: JSON.parse(g.docs).map((d) => ({ ...d, readOnly: isReadOnlyKey(d.path) })) }));
+}
+app.get('/api/duplicates', async () => ({ groups: duplicateGroups() }));
+
+// Photos of a letter, taken in the app, become one PDF in the Inbox. OCR reads it and it's filed like any other.
+const SCAN_TYPES = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png' };
+app.post('/api/scan', async (req, reply) => {
+  const pdf = await PDFDocument.create();
+  let pages = 0;
+  for await (const part of req.files()) {
+    const kind = SCAN_TYPES[part.mimetype];
+    let buf;
+    try {
+      buf = await part.toBuffer();
+    } catch {
+      continue; // too large
+    }
+    if (!kind) continue;
+    try {
+      const img = kind === 'png' ? await pdf.embedPng(buf) : await pdf.embedJpg(buf);
+      // A4 width, keeping the photo's shape.
+      const w = 595;
+      const h = Math.round((img.height / img.width) * w);
+      pdf.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+      pages++;
+    } catch {}
+  }
+  if (!pages) return reply.code(400).send({ error: 'No photos received. Use JPEG or PNG.' });
+  pdf.setTitle('Scan');
+  pdf.setProducer('Sentinel');
+  const dir = inboxPath();
+  await fsp.mkdir(dir, { recursive: true });
+  const stamp = new Date().toLocaleString('sv-SE', { timeZone: config.timezone }).slice(0, 16).replace(' ', ' at ').replace(':', '.');
+  let target = path.join(dir, `Scan ${stamp}.pdf`);
+  for (let i = 2; fs.existsSync(target); i++) target = path.join(dir, `Scan ${stamp} (${i}).pdf`);
+  await fsp.writeFile(target + '.part', await pdf.save());
+  await fsp.rename(target + '.part', target);
+  const key = vaultPath.rel(target);
+  enqueue(key);
+  audit('owner', 'camera scan', { path: key, pages });
+  return reply.code(201).send({ saved: key, pages, ocr: config.ocrEnabled });
 });
 
 // ---------- Conversations ----------
@@ -376,5 +461,7 @@ fs.mkdirSync(config.forgeJobsDir, { recursive: true });
 seedBuiltIns();
 startReminderLoop();
 startTelegram(app.log);
+startFiler();
+startDigest();
 audit('sentinel', 'started', { version: VERSION });
 syncAll().then((n) => app.log.info(`Vault scan found ${n} supported files`));

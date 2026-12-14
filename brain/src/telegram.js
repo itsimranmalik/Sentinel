@@ -6,18 +6,18 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { config } from './config.js';
+import { config, SUPPORTED_EXT } from './config.js';
 import { db, audit } from './db.js';
 import { answerText } from './orchestrator.js';
 import { transcribe, speak, VoiceUnavailable } from './voice.js';
 import { onReminderDue } from './skills/reminders.js';
+import { enqueue, vaultPath } from './rag/ingest.js';
 
 const run = promisify(execFile);
 const BASE = (process.env.TELEGRAM_API_URL || 'https://api.telegram.org').replace(/\/+$/, '');
 const API = () => `${BASE}/bot${config.telegramToken}`;
 const convByChat = new Map(); // chat id -> conversation id (one running conversation per chat)
-db.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)');
-const kv = {
+const kvq = {
   get: db.prepare('SELECT v FROM kv WHERE k = ?'),
   set: db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v'),
 };
@@ -75,9 +75,18 @@ async function handle(msg) {
     await sendText(
       chatId,
       allowed
-        ? 'Sentinel is listening. Ask about your documents, say "remind me to ...", or send a voice note. /new starts a fresh conversation.'
+        ? 'Sentinel is listening. Ask about your documents, say "remind me to ...", or send a voice note. Send a photo or a file to save it to your Inbox. /digest sends today\'s summary. /new starts a fresh conversation.'
         : `This Sentinel only answers its owner. Your chat ID is ${chatId}. If this is your Sentinel, add it to TELEGRAM_ALLOWED_CHAT_IDS in .env and restart.`,
     );
+    return;
+  }
+  if (text === '/digest') {
+    const { sendDigest } = await import('./digest.js');
+    await sendDigest({ reason: 'telegram' });
+    return;
+  }
+  if (!text && (msg.photo?.length || msg.document)) {
+    await saveToInbox(chatId, msg);
     return;
   }
   if (text === '/new') {
@@ -118,6 +127,45 @@ async function handle(msg) {
   }
 }
 
+// A photo or file sent to the bot is saved to the Inbox, read (OCR for photos) and filed.
+async function saveToInbox(chatId, msg) {
+  const doc = msg.document;
+  const fileId = doc ? doc.file_id : msg.photo.at(-1).file_id; // the largest size
+  let name = doc ? path.basename(String(doc.file_name || 'file')).replace(/[^\p{L}\p{N} ._()-]/gu, '_').slice(0, 120) : '';
+  if (!name) {
+    const stamp = new Date().toLocaleString('sv-SE', { timeZone: config.timezone }).slice(0, 16).replace(' ', ' at ').replace(':', '.');
+    name = `Photo ${stamp}.jpg`;
+  }
+  if (!SUPPORTED_EXT.has(path.extname(name).toLowerCase())) {
+    await sendText(chatId, `I can't read ${path.extname(name) || 'that kind of'} files, so I didn't save it.`);
+    return;
+  }
+  if ((doc?.file_size || 0) > 20 * 1024 * 1024) {
+    await sendText(chatId, 'Telegram only lets bots download files up to 20 MB. Add this one in the app instead.');
+    return;
+  }
+  const file = await tg('getFile', { file_id: fileId });
+  const res = await fetch(`${BASE}/file/bot${config.telegramToken}/${file.file_path}`, { signal: AbortSignal.timeout(120000) });
+  if (!res.ok) throw new Error(`download failed (${res.status})`);
+  const dir = path.join(config.vaultDir, config.autoFile && config.analyzeEnabled ? config.inboxFolder : 'Uploads');
+  await fs.mkdir(dir, { recursive: true });
+  const ext = path.extname(name);
+  let target = path.join(dir, name);
+  for (let i = 2; await fs.stat(target).then(() => true, () => false); i++) target = path.join(dir, `${path.basename(name, ext)} (${i})${ext}`);
+  await fs.writeFile(target, Buffer.from(await res.arrayBuffer()));
+  const key = vaultPath.rel(target);
+  enqueue(key);
+  audit('owner', 'saved from telegram', { path: key });
+  await sendText(chatId, `Saved to your Inbox as "${path.basename(target)}". I'll read it and file it in a minute or two.`);
+}
+
+// Used by the morning digest. Returns false when Telegram isn't set up.
+export async function notifyOwners(text) {
+  if (!config.telegramToken || !config.telegramAllowed.length) return false;
+  for (const chatId of config.telegramAllowed) await sendText(chatId, text);
+  return true;
+}
+
 export function startTelegram(log = console) {
   if (!config.telegramToken) return false;
   if (!config.telegramAllowed.length) log.warn('[telegram] TELEGRAM_ALLOWED_CHAT_IDS is empty: the bot will only reply with chat IDs until you add yours.');
@@ -126,14 +174,14 @@ export function startTelegram(log = console) {
     for (const chatId of config.telegramAllowed) await sendText(chatId, `⏰ Reminder: ${r.text}`);
   });
 
-  let offset = Number(kv.get.get('tg_offset')?.v || 0);
+  let offset = Number(kvq.get.get('tg_offset')?.v || 0);
   const loop = async () => {
     for (;;) {
       try {
         const updates = await tg('getUpdates', { offset, timeout: 50, allowed_updates: ['message'] }, { timeoutMs: 65000 });
         for (const u of updates) {
           offset = u.update_id + 1;
-          kv.set.run('tg_offset', String(offset));
+          kvq.set.run('tg_offset', String(offset));
           if (u.message) handle(u.message).catch((err) => log.error(`[telegram] ${err.message}`));
         }
       } catch (err) {

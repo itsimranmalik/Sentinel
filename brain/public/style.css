@@ -248,3 +248,20 @@ select.filter { color: var(--text); }
 .diagram { cursor: zoom-in; }
 .diagram.full { cursor: zoom-out; overflow: auto; }
 .diagram.full svg { max-width: none !important; }
+
+/* v4 */
+.docs-head { flex-wrap: wrap; }
+.scan-btn { background: transparent; color: var(--cyan); border: 1px solid var(--cyan); }
+.scan-tray { border: 1px solid var(--line, #1e2a36); border-radius: 12px; padding: 12px; margin: 10px 0; background: rgba(34, 211, 238, 0.04); }
+.scan-pages { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+.scan-pages figure { margin: 0; flex: 0 0 auto; text-align: center; font-size: 12px; opacity: 0.9; }
+.scan-pages img { height: 140px; width: auto; border-radius: 6px; display: block; margin-bottom: 4px; border: 1px solid var(--line, #1e2a36); }
+.scan-more { position: relative; overflow: hidden; cursor: pointer; }
+.scan-more input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.digest { margin: 14px 0 4px; }
+.digest-text { white-space: pre-wrap; font: inherit; font-size: 14px; line-height: 1.55; margin: 8px 0; }
+.dupe-group { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.dupe-group li { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 13px; word-break: break-all; }
+.badge.id-renew { color: #fbbf24; border-color: rgba(251, 191, 36, 0.4); }
+.badge.id-expired { color: #f87171; border-color: rgba(248, 113, 113, 0.4); }
+.badge.id-ok { color: #4ade80; border-color: rgba(74, 222, 128, 0.35); }

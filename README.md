@@ -20,6 +20,15 @@ When the laptop is asleep, the app still opens, keyword search still finds passa
 
 ## Features
 
+New in 4.0:
+
+- **Inbox auto filing.** Drop anything into `vault/Inbox` (or upload it in the app, scan it, or send it to the Telegram bot). Sentinel reads it, renames it like `2026-12 British Gas bill.pdf` and moves it into a folder for its type, such as Bills, Insurance, IDs or Car. Every move is listed on the Overview tab with an Undo button. Added folders are never touched.
+- **Morning digest.** Each morning (07:30 by default) a short summary of what's due in the next two weeks, IDs to renew, today's reminders, and what came in and was filed. Shown on the Overview tab and sent to Telegram if it's set up. Ask "what's due this week?" any time, or send /digest to the bot.
+- **ID expiry watch.** Passports, OCI cards, visas, residence permits and driving licences get their own panel, flagged 6 months before they expire, with reminders set that far ahead.
+- **Camera capture.** Scan on the Documents tab opens the phone camera. Take one or more pages, and they're saved as one PDF in the Inbox, read with OCR and filed. Photos and files sent to the Telegram bot go to the Inbox too.
+- **Duplicate finder.** Files saved more than once, even under different names, are listed on the Documents tab so you can delete the extra vault copies.
+- **Diagrams.** Ask for a diagram or flowchart and it's drawn in the app (Mermaid, bundled so it works offline). Click to see it full size.
+
 New in 3.0:
 
 - **Folders.** Add whole folders (Documents tab, Folders). Sentinel reads everything inside, keeps up with changes, and never changes or deletes files there.
@@ -120,7 +129,8 @@ When no skill fits, Sentinel drafts one from the curated toolbox (Ghostscript, q
 
 ## Everyday use
 
-- Add documents by copying them into `vault` or with Add documents in the app (saved to `vault/Uploads`).
+- Add documents by copying them into `vault`, or put them in `vault/Inbox` to have them renamed and filed. Add documents and Scan in the app also go to the Inbox (`AUTO_FILE=false` keeps uploads in `vault/Uploads` instead).
+- Morning digest time: `DIGEST_TIME=07:30`, or `off`. ID warning period: `ID_WARN_DAYS=180`.
 - Scans and photos are read with OCR (`OCR_ENABLED`, `OCR_LANG`). Other languages need the matching tesseract language pack in `brain/Dockerfile`.
 - Rescan vault forces a full check; it also runs every 30 minutes.
 - Updating: `git pull`, then `docker compose up -d --build`.
@@ -168,6 +178,12 @@ Logs: `docker compose logs --tail 200 brain`. Health: `http://<NAS address>:8080
 | GET | /api/overview | Coming up dates, library by type, recent documents |
 | POST | /api/dates/:id/remind, /dismiss | Turn a found date into a reminder, or hide it |
 | POST | /api/documents/:id/reanalyze | Sort a document again |
+| GET | /api/filings | Recent Inbox filings |
+| POST | /api/filings/:id/undo | Move a filed document back to the Inbox |
+| GET | /api/digest | Latest digest (`?preview=1` builds one now) |
+| POST | /api/digest/send | Build and send the digest now |
+| GET | /api/duplicates | Groups of identical files |
+| POST | /api/scan | Camera pages (multipart JPEG or PNG) to one PDF in the Inbox |
 | GET | /api/forge/skills, /runs, /audit | Skill Forge state |
 | POST | /api/forge/skills/:id/approve, /reject, /disable | Owner decisions |
 

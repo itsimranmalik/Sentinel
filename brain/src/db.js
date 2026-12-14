@@ -137,11 +137,38 @@ for (const sql of [
   'ALTER TABLE documents ADD COLUMN summary TEXT',
   'ALTER TABLE documents ADD COLUMN tags TEXT',
   'ALTER TABLE documents ADD COLUMN facts_at TEXT',
+  'ALTER TABLE documents ADD COLUMN title TEXT',
+  'ALTER TABLE documents ADD COLUMN issued TEXT',
+  'ALTER TABLE documents ADD COLUMN created_at TEXT',
 ]) {
   try {
     db.exec(sql);
   } catch {}
 }
+
+// v4: small settings store, the Inbox filing log and the morning digests.
+db.exec(`
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS filings (
+  id        INTEGER PRIMARY KEY,
+  doc_id    INTEGER,
+  from_path TEXT NOT NULL,
+  to_path   TEXT NOT NULL,
+  at        TEXT NOT NULL DEFAULT (datetime('now')),
+  undone    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS digests (
+  id    INTEGER PRIMARY KEY,
+  day   TEXT NOT NULL,
+  text  TEXT NOT NULL,
+  data  TEXT,
+  at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+db.exec(`UPDATE documents SET created_at = updated_at WHERE created_at IS NULL`);
+const kvGet = db.prepare('SELECT v FROM kv WHERE k = ?');
+const kvSet = db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v');
+export const kv = { get: (k) => kvGet.get(k)?.v ?? null, set: (k, v) => kvSet.run(k, String(v)) };
 
 export function audit(actor, action, detail) {
   db.prepare('INSERT INTO audit_log (actor, action, detail) VALUES (?, ?, ?)').run(actor, action, detail == null ? null : typeof detail === 'string' ? detail : JSON.stringify(detail));

@@ -75,6 +75,14 @@ export const config = {
   forgeUrl: (process.env.FORGE_URL || 'http://toolbox:8090').replace(/\/+$/, ''),
   forgeJobsDir: path.resolve(process.env.FORGE_JOBS_DIR || './jobs'),
   forgeOutputFolder: process.env.FORGE_OUTPUT_FOLDER || 'Forge Outputs',
+
+  // v4. Inbox: files dropped here (and app uploads and scans) are renamed and filed into folders by type.
+  inboxFolder: process.env.INBOX_FOLDER || 'Inbox',
+  autoFile: bool(process.env.AUTO_FILE, true),
+  // Morning digest: what's due soon, sent at this time each day (HH:MM, local). "off" turns it off.
+  digestTime: (process.env.DIGEST_TIME || '07:30').trim().toLowerCase(),
+  // Identity documents (passport, OCI, visa, driving licence) are flagged this many days before expiry.
+  idWarnDays: num(process.env.ID_WARN_DAYS, 180),
 };
 
 export const SUPPORTED_EXT = new Set([

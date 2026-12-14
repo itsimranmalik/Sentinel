@@ -71,6 +71,7 @@ async function route(message) {
   if (/^\/docs?\b/i.test(m)) return { route: 'documents', text: m.replace(/^\/docs?\s*/i, '') };
   if (/^\/(forge|do)\b/i.test(m)) return { route: 'forge', text: m };
   if (looksLikeReminder(m)) return { route: 'reminder', text: m };
+  if (DUE_RE.test(m)) return { route: 'due', text: m };
   if (findUrl(m) && config.webEnabled) return { route: 'webpage', text: m };
   if (LIBRARY_RE.test(m)) return { route: 'library', text: m };
   if (FOCUS_RE.test(m) && !(config.forgeEnabled && looksLikeForge(m) && !/summar|compar|explain|differen/i.test(m))) {
@@ -303,6 +304,17 @@ async function webpageSkill({ text, history }, emit, signal) {
   return { content, sources };
 }
 
+// "What's due this week?": answered straight from the dates Sentinel has found, like the morning digest.
+const DUE_RE = /^\s*(\/digest|\/due|(what'?s|what is|anything|is anything|what do i (need|have) to)\s+(due|coming up|expiring|to renew|renew)\b[^?]{0,30}\??\s*$|(my )?(morning )?digest\??\s*$)/i;
+async function dueSkill(_, emit) {
+  const { buildDigest } = await import('./digest.js');
+  emit('meta', { sources: [], mode: 'due' });
+  const d = buildDigest();
+  const content = d.text.replace(/^Good morning\. Sentinel for [^\n]+\n\n?/, '').replace(/^• /gm, '- ').trim();
+  emit('token', { text: content });
+  return { content, sources: [] };
+}
+
 async function reminderSkill({ text, channel }, emit) {
   emit('meta', { sources: [], mode: 'reminder' });
   const parsed = parseReminder(text);
@@ -426,7 +438,7 @@ async function generalSkill({ text, history }, emit, signal) {
   return notInDocuments({ text: question, history: [] }, emit, signal, { forced: true });
 }
 
-const SKILLS = { general: generalSkill, focused: focusedSkill, library: librarySkill, documents: documentsSkill, web: webSkill, webpage: webpageSkill, reminder: reminderSkill, forge: forgeSkill };
+const SKILLS = { general: generalSkill, focused: focusedSkill, library: librarySkill, documents: documentsSkill, web: webSkill, webpage: webpageSkill, reminder: reminderSkill, due: dueSkill, forge: forgeSkill };
 
 // ---------- Entry point ----------
 // emit(event, data) sends server sent events: meta, status, forge, token, done.

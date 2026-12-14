@@ -5,7 +5,7 @@
 // Everything runs on the local model; nothing leaves the network.
 import path from 'node:path';
 import { config } from './config.js';
-import { db } from './db.js';
+import { db, kv } from './db.js';
 import { chatJSON, background, Preempted, status as ollamaStatus, OllamaUnavailable } from './ollama.js';
 import { ingestState } from './rag/ingest.js';
 
@@ -17,17 +17,21 @@ export const DOC_TYPES = [
 
 const PROMPT = `You catalogue a person's private documents. Read the start of one document and reply with JSON only:
 {"type": one of ${JSON.stringify(DOC_TYPES)},
+ "title": "a short filing name, 2 to 6 words, e.g. British Gas bill, Car insurance renewal, Imran passport, Council tax bill",
+ "issued": "YYYY-MM-DD: the document's own date (statement, letter or issue date) if written in it, otherwise null",
  "summary": "at most two short sentences: what it is, who it's from, key amounts",
  "tags": ["up to 5 short lowercase tags, e.g. provider names, the car, the house"],
  "dates": [{"label": "what happens, e.g. Policy renews", "date": "YYYY-MM-DD", "kind": "renewal" | "expiry" | "due" | "appointment" | "other"}]}
 Only include dates that are written in the text and that someone would want to act on (renewals, expiries, payment due dates, appointments, deadlines).
-Do not include dates the document was issued or printed. Never invent dates. Use [] when there are none.`;
+Do not include dates the document was issued or printed. Never invent dates. Use [] when there are none.
+Passports, OCI cards, visas, residence permits and driving licences are type "identity": always include their expiry date as kind "expiry".`;
 
 const q = {
-  next: db.prepare(`SELECT id, path FROM documents WHERE status = 'ready' AND facts_at IS NULL ORDER BY updated_at DESC LIMIT 1`),
+  // Inbox files first, so they're filed quickly.
+  next: db.prepare(`SELECT id, path FROM documents WHERE status = 'ready' AND facts_at IS NULL ORDER BY (path LIKE ? ESCAPE '\\') DESC, updated_at DESC LIMIT 1`),
   pending: db.prepare(`SELECT COUNT(*) n FROM documents WHERE status = 'ready' AND facts_at IS NULL`),
   chunks: db.prepare('SELECT text FROM chunks WHERE doc_id = ? ORDER BY idx LIMIT 4'),
-  save: db.prepare(`UPDATE documents SET doc_type = ?, summary = ?, tags = ?, facts_at = datetime('now') WHERE id = ?`),
+  save: db.prepare(`UPDATE documents SET doc_type = ?, summary = ?, tags = ?, title = ?, issued = ?, facts_at = datetime('now') WHERE id = ?`),
   skip: db.prepare(`UPDATE documents SET facts_at = datetime('now') WHERE id = ?`),
   clearDates: db.prepare('DELETE FROM doc_dates WHERE doc_id = ? AND reminder_id IS NULL'),
   addDate: db.prepare('INSERT INTO doc_dates (doc_id, label, date, kind) VALUES (?, ?, ?, ?)'),
@@ -35,6 +39,8 @@ const q = {
 };
 
 export const analyzeState = { current: null, pending: 0, lastError: null };
+const listeners = new Set();
+export const onAnalyzed = (fn) => listeners.add(fn);
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 
@@ -75,18 +81,36 @@ export async function analyzeOne(doc, signal) {
       return y >= 2000 && y <= 2100 && dateAppearsIn(d.date, text);
     })
     .slice(0, 8);
+  const title = String(out.title || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || null;
+  const issued = /^\d{4}-\d{2}-\d{2}$/.test(String(out.issued)) && !Number.isNaN(Date.parse(out.issued)) && dateAppearsIn(out.issued, text) ? out.issued : null;
   db.transaction(() => {
-    q.save.run(type, summary, JSON.stringify(tags), doc.id);
+    q.save.run(type, summary, JSON.stringify(tags), title, issued, doc.id);
     q.clearDates.run(doc.id);
     for (const d of dates) {
       const label = String(d.label || 'Date').slice(0, 80);
       if (!q.hasDate.get(doc.id, d.date, label)) q.addDate.run(doc.id, label, d.date, ['renewal', 'expiry', 'due', 'appointment'].includes(d.kind) ? d.kind : 'other');
     }
   })();
+  for (const fn of listeners) {
+    try {
+      await fn({ ...doc, doc_type: type, title, issued });
+    } catch (err) {
+      console.error('[analyze] after hook:', err.message);
+    }
+  }
 }
 
 export function startAnalyzer() {
   if (!config.analyzeEnabled) return;
+  // v4 asks for ID expiry dates and filing titles: re-read identity documents sorted by an older version, once.
+  if (!kv.get('v4_ids_reread')) {
+    db.prepare(
+      `UPDATE documents SET facts_at = NULL WHERE facts_at IS NOT NULL AND title IS NULL AND (doc_type = 'identity'
+        OR lower(summary) LIKE '%passport%' OR lower(summary) LIKE '%oci%' OR lower(summary) LIKE '%visa%'
+        OR lower(summary) LIKE '%driving licence%' OR lower(summary) LIKE '%residence permit%')`,
+    ).run();
+    kv.set('v4_ids_reread', '1');
+  }
   let busy = false;
   const tick = async () => {
     analyzeState.pending = q.pending.get().n;
@@ -97,7 +121,7 @@ export function startAnalyzer() {
     try {
       for (let i = 0; i < 20; i++) {
         if (ingestState.current || ingestState.queued) break;
-        const doc = q.next.get();
+        const doc = q.next.get(config.inboxFolder.replace(/[%_\\]/g, (c) => '\\' + c) + '/%');
         if (!doc) break;
         analyzeState.current = doc.path;
         try {

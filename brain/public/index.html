@@ -70,13 +70,26 @@
     <section class="view" id="view-docs">
       <div class="docs-head">
         <label class="upload">
-          <input type="file" id="file-input" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.log">
+          <input type="file" id="file-input" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.log,.xlsx,.xlsm,.pptx,.odt,.ods,.odp,.html,.htm,.eml,.rtf,.epub,.png,.jpg,.jpeg,.tif,.tiff,.webp">
           <svg viewBox="0 0 24 24"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
           <span>Add documents</span>
         </label>
+        <label class="upload scan-btn" title="Take photos of a letter. They become one PDF in your Inbox.">
+          <input type="file" id="scan-input" accept="image/*" capture="environment" multiple>
+          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <span>Scan</span>
+        </label>
         <button class="ghost" id="btn-rescan">Rescan vault</button>
       </div>
-      <p class="hint">PDF, Word, Excel, PowerPoint, OpenDocument, text, Markdown, web pages, saved emails, RTF, EPUB, and scans or photos (with OCR). Uploads go into the vault.</p>
+      <div class="scan-tray" id="scan-tray" hidden>
+        <div class="scan-pages" id="scan-pages"></div>
+        <div class="card-actions">
+          <label class="ghost small scan-more"><input type="file" id="scan-more" accept="image/*" capture="environment" multiple>Add page</label>
+          <button class="primary small" id="scan-save">Save scan</button>
+          <button class="ghost small" id="scan-cancel">Cancel</button>
+        </div>
+      </div>
+      <p class="hint" id="docs-hint">PDF, Word, Excel, PowerPoint, OpenDocument, text, Markdown, web pages, saved emails, RTF, EPUB, and scans or photos (with OCR). Uploads and scans go to your Inbox, then Sentinel renames them and files them by type.</p>
       <details class="folders" id="folders">
         <summary>Folders Sentinel reads <span class="count" id="folder-count"></span></summary>
         <ul class="card-list" id="folder-list"></ul>
@@ -86,6 +99,11 @@
         </form>
         <p class="hint">Sentinel reads added folders and everything inside them, and keeps up with changes. It never changes, moves or deletes files there. Paste the folder path from File Explorer (click the address bar, then copy).</p>
       </details>
+      <details class="folders" id="dupes" hidden>
+        <summary>Duplicates <span class="count" id="dupe-count"></span></summary>
+        <p class="hint">The same file saved more than once. Sentinel can delete the vault copies; files in your added folders are left for you to tidy.</p>
+        <ul class="card-list" id="dupe-list"></ul>
+      </details>
       <div class="filters">
         <input class="filter" id="doc-filter" type="search" placeholder="Filter documents" aria-label="Filter documents">
         <select class="filter" id="type-filter" aria-label="Filter by type"><option value="">All types</option></select>
@@ -94,11 +112,26 @@
     </section>
     <section class="view" id="view-overview">
       <div class="stats" id="stats"></div>
+      <div class="digest card" id="digest" hidden>
+        <div class="card-top"><span class="card-title">Today</span><span class="hint" id="digest-when"></span></div>
+        <pre class="digest-text" id="digest-text"></pre>
+        <div class="card-actions"><button class="ghost small" id="digest-send">Send now</button></div>
+      </div>
+      <div id="ids-wrap" hidden>
+        <h2 class="section">Your IDs</h2>
+        <p class="hint" id="ids-hint"></p>
+        <ul class="card-list" id="ids-list"></ul>
+      </div>
       <h2 class="section">Coming up</h2>
       <p class="hint">Renewals, expiries and due dates Sentinel spotted in your documents. Check the document before acting on a date.</p>
       <ul class="card-list" id="upcoming-list"></ul>
       <h2 class="section">Your library</h2>
       <div class="chips" id="type-chips"></div>
+      <div id="filed-wrap" hidden>
+        <h2 class="section">Filed from your Inbox</h2>
+        <p class="hint" id="filed-hint"></p>
+        <ul class="card-list" id="filed-list"></ul>
+      </div>
       <h2 class="section">Recently added</h2>
       <ul class="card-list" id="recent-list"></ul>
     </section>

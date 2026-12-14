@@ -443,7 +443,7 @@ async function send() {
           state.conversationId = data.conversationId;
           localStorage.setItem('sentinel.conv', data.conversationId);
         } else if (event === 'route') {
-          const label = { general: 'SEARCHING THE WEB', library: 'LOOKING THROUGH YOUR LIBRARY', focused: 'READING THE DOCUMENTS', web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', forge: 'PREPARING THE SANDBOX' }[data.route];
+          const label = { general: 'SEARCHING THE WEB', library: 'LOOKING THROUGH YOUR LIBRARY', focused: 'READING THE DOCUMENTS', web: 'SEARCHING THE WEB', webpage: 'READING THE PAGE', reminder: 'SETTING A REMINDER', due: 'CHECKING YOUR DATES', forge: 'PREPARING THE SANDBOX' }[data.route];
           if (label) bubble.innerHTML = `<span class="thinking">${label}</span>`;
         } else if (event === 'status') {
           if (!answer) bubble.innerHTML = `<span class="thinking">${esc(data.text)}</span>`;
@@ -555,11 +555,32 @@ $('#conv-list').addEventListener('click', async (e) => {
 
 // ---------- Documents ----------
 const STATUS_TEXT = { ready: 'Ready', pending: 'Waiting', indexing: 'Indexing', error: 'Error', empty: 'No text' };
+async function loadDupes() {
+  try {
+    const { groups } = await getJSON('/api/duplicates');
+    $('#dupes').hidden = !groups.length;
+    $('#dupe-count').textContent = groups.length || '';
+    $('#dupe-list').innerHTML = groups
+      .map((g) => `<li class="card"><ul class="dupe-group">${g.docs
+        .map((d) => `<li><span>${esc(d.path.startsWith('@') ? d.path.slice(1) : 'Vault/' + d.path)}</span>${d.readOnly ? '<span class="badge">your folder</span>' : `<button class="ghost small" data-dupe-delete="${d.id}" data-name="${esc(baseName(d.path))}">Delete this copy</button>`}</li>`)
+        .join('')}</ul></li>`)
+      .join('');
+  } catch {}
+}
+$('#dupe-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-dupe-delete]');
+  if (!btn || !confirm(`Delete this copy of "${btn.dataset.name}" from the vault? The other copy is kept.`)) return;
+  const res = await api(`/api/documents/${btn.dataset.dupeDelete}`, { method: 'DELETE' });
+  toast(res.ok ? 'Deleted' : (await res.json()).error, 4000);
+  loadDocs();
+});
+
 async function loadDocs() {
   try {
     const { documents } = await getJSON('/api/documents');
     state.docs = documents;
     renderDocs();
+    loadDupes();
   } catch (err) {
     $('#doc-list').innerHTML = `<li class="hint error">${esc(err.message)}</li>`;
   }
@@ -665,12 +686,70 @@ async function loadOverview() {
         })
         .join('')
     : `<li class="hint">${o.analysis.pending ? 'Still reading your documents. Dates will appear here as they are found.' : 'No upcoming dates found in your documents.'}</li>`;
+  renderDigest(o.digest);
+  renderIds(o.ids || [], o.idWarnDays);
+  renderFiled(o.filing);
   $('#type-chips').innerHTML = o.types.map((t) => `<button class="chip" data-type="${esc(t.type)}">${esc(t.type)}<b>${t.n}</b></button>`).join('') || '<span class="hint">Nothing yet.</span>';
   $('#recent-list').innerHTML = o.recent
     .map((r) => `<li class="card"><div class="card-top"><span class="card-title">${r.doc_type ? `<span class="doc-type">${esc(r.doc_type)}</span>` : ''}${esc(baseName(r.path))}</span></div>${r.summary ? `<p class="card-desc">${esc(r.summary)}</p>` : ''}</li>`)
     .join('');
 }
+// ---------- v4: digest, IDs, Inbox filing ----------
+function renderDigest(d) {
+  const box = $('#digest');
+  if (!d) return (box.hidden = true);
+  const latest = d.latest;
+  box.hidden = false;
+  $('#digest-text').textContent = latest ? latest.text : 'Your first digest arrives at ' + (d.enabled ? d.time : 'the time you set') + '. Tap "Send now" to see one now.';
+  $('#digest-when').textContent = latest ? `${d.enabled ? `Every day at ${d.time}` : 'Digest is off'}${d.telegram ? ', also sent to Telegram' : ''}` : '';
+  $('#digest-send').textContent = latest ? 'Update now' : 'Send now';
+}
+function renderIds(ids, warnDays) {
+  $('#ids-wrap').hidden = !ids.length;
+  if (!ids.length) return;
+  const months = Math.round(warnDays / 30.4);
+  $('#ids-hint').textContent = `Passports, OCI cards, visas and licences. Renewals take time, so Sentinel flags them ${months} months before they expire.`;
+  const badge = { expired: ['past', 'expired'], renew: ['soon', 'renew soon'], ok: ['', 'valid'], unknown: ['', 'no expiry found'] };
+  $('#ids-list').innerHTML = ids
+    .map((i) => {
+      const [cls, word] = badge[i.state];
+      return `<li class="card"><div class="card-top">${i.expires ? `<span class="date-big ${cls}">${esc(niceDate(i.expires))}</span>` : ''}<span class="card-title">${esc(i.name)}</span><span class="badge id-${i.state}">${esc(word)}</span></div>
+        <p class="card-desc">${i.expires ? `Expires ${esc(i.when)}` : 'Sentinel could not find an expiry date in this document.'}</p>
+        <div class="card-actions">${i.reminder_id ? '<span class="badge sent">reminder set</span>' : i.date_id && i.state !== 'expired' ? `<button class="ghost small" data-date-remind="${i.date_id}">Remind me</button>` : ''}
+        <a class="ghost small" href="${fileUrl(i.doc_id)}" target="_blank" rel="noopener">Open</a></div></li>`;
+    })
+    .join('');
+}
+function renderFiled(f) {
+  const show = f && (f.enabled || f.recent.length);
+  $('#filed-wrap').hidden = !show;
+  if (!show) return;
+  $('#filed-hint').textContent = f.enabled
+    ? `Anything in the vault's ${f.folder} folder, uploads and scans are renamed and filed by type.${f.waiting ? ` ${f.waiting} waiting to be read.` : ''}`
+    : 'Auto filing is off.';
+  $('#filed-list').innerHTML = f.recent.length
+    ? f.recent
+        .map((r) => `<li class="card"><div class="card-top"><span class="card-title">${r.doc_type ? `<span class="doc-type">${esc(r.doc_type)}</span>` : ''}${esc(baseName(r.to_path))}</span>${r.undone ? '<span class="badge">undone</span>' : ''}</div>
+          <p class="card-desc">${esc(r.from_path)} → ${esc(r.to_path)}</p>
+          ${r.undone ? '' : `<div class="card-actions"><button class="ghost small" data-undo-filing="${r.id}">Undo</button></div>`}</li>`)
+        .join('')
+    : `<li class="hint">Nothing filed yet. Drop a file in ${esc(f.folder)}, upload one, or scan a letter.</li>`;
+}
+$('#digest-send').addEventListener('click', async () => {
+  const res = await api('/api/digest/send', { method: 'POST' });
+  const out = await res.json();
+  toast(res.ok ? (out.telegram ? 'Digest sent to Telegram' : 'Digest updated') : out.error, 4000);
+  loadOverview();
+});
+
 $('#view-overview').addEventListener('click', async (e) => {
+  const undo = e.target.closest('[data-undo-filing]');
+  if (undo) {
+    const res = await api(`/api/filings/${undo.dataset.undoFiling}/undo`, { method: 'POST' });
+    const out = await res.json();
+    toast(res.ok ? `Moved back to ${out.path}. It won't be filed again.` : out.error, 5000);
+    return loadOverview();
+  }
   const remind = e.target.closest('[data-date-remind]');
   const dismiss = e.target.closest('[data-date-dismiss]');
   const chip = e.target.closest('[data-type]');
@@ -713,7 +792,7 @@ $('#file-input').addEventListener('change', async (e) => {
   try {
     const res = await api('/api/documents', { method: 'POST', body: form });
     const out = await res.json();
-    if (out.saved?.length) toast(`Added ${out.saved.length}. Indexing now.`);
+    if (out.saved?.length) toast(out.saved[0].startsWith('Inbox/') ? `Added ${out.saved.length}. Sentinel will read and file ${out.saved.length > 1 ? 'them' : 'it'}.` : `Added ${out.saved.length}. Indexing now.`, 4000);
     if (out.rejected?.length) toast(out.rejected.map((r) => `${r.name}: ${r.reason}`).join('; '), 5000);
   } catch (err) {
     toast(`Upload failed: ${err.message}`, 5000);
@@ -895,3 +974,68 @@ mic.addEventListener('pointerup', () => {
   if (state.conversationId) openConversation(state.conversationId).catch(() => localStorage.removeItem('sentinel.conv'));
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 })();
+
+
+// ---------- v4: camera scan ----------
+// Photos are shrunk on the phone (to about 2000 pixels) so a multi page letter uploads quickly,
+// then the brain turns them into one PDF in the Inbox, reads it with OCR and files it.
+const scan = { pages: [] };
+async function shrink(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+  if (!bmp) return null;
+  const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k);
+  c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+}
+function renderScan() {
+  $('#scan-tray').hidden = !scan.pages.length;
+  $('#scan-pages').innerHTML = scan.pages
+    .map((p, i) => `<figure><img src="${p.url}" alt="Page ${i + 1}"><figcaption>Page ${i + 1} <button class="ghost small" data-scan-remove="${i}" aria-label="Remove page ${i + 1}">✕</button></figcaption></figure>`)
+    .join('');
+  $('#scan-save').textContent = `Save scan (${scan.pages.length} page${scan.pages.length === 1 ? '' : 's'})`;
+}
+async function addScanPages(e) {
+  for (const f of [...e.target.files]) {
+    const blob = await shrink(f);
+    if (blob) scan.pages.push({ blob, url: URL.createObjectURL(blob) });
+    else toast(`Couldn't read ${f.name}`, 4000);
+  }
+  e.target.value = '';
+  renderScan();
+}
+function clearScan() {
+  scan.pages.forEach((p) => URL.revokeObjectURL(p.url));
+  scan.pages = [];
+  renderScan();
+}
+$('#scan-input').addEventListener('change', addScanPages);
+$('#scan-more').addEventListener('change', addScanPages);
+$('#scan-cancel').addEventListener('click', clearScan);
+$('#scan-pages').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-scan-remove]');
+  if (!b) return;
+  const [p] = scan.pages.splice(Number(b.dataset.scanRemove), 1);
+  URL.revokeObjectURL(p.url);
+  renderScan();
+});
+$('#scan-save').addEventListener('click', async () => {
+  if (!scan.pages.length) return;
+  const form = new FormData();
+  scan.pages.forEach((p, i) => form.append('pages', p.blob, `page${i + 1}.jpg`));
+  $('#scan-save').disabled = true;
+  try {
+    const res = await api('/api/scan', { method: 'POST', body: form });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error);
+    toast(`Saved ${out.pages} page${out.pages === 1 ? '' : 's'}. ${out.ocr ? 'Sentinel will read it and file it.' : 'Install Tesseract so Sentinel can read scans.'}`, 5000);
+    clearScan();
+    loadDocs();
+  } catch (err) {
+    toast(`Scan failed: ${err.message}`, 5000);
+  } finally {
+    $('#scan-save').disabled = false;
+  }
+});
