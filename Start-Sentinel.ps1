@@ -76,7 +76,12 @@ try {
   try { $tags = Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 10 } catch { $tags = $null }
 }
 if ($tags) {
-  foreach ($m in "llama3.1:8b", "nomic-embed-text") {
+  $models = @("llama3.1:8b", "nomic-embed-text")
+  $chat = (Select-String -Path laptop.env -Pattern '^CHAT_MODEL=(.+)$').Matches | ForEach-Object { $_.Groups[1].Value.Trim() }
+  $emb = (Select-String -Path laptop.env -Pattern '^EMBED_MODEL=(.+)$').Matches | ForEach-Object { $_.Groups[1].Value.Trim() }
+  if ($chat) { $models[0] = $chat }
+  if ($emb) { $models[1] = $emb }
+  foreach ($m in $models) {
     if (-not ($tags.models.name | Where-Object { $_ -eq $m -or $_ -eq "$m`:latest" })) { Say "Downloading model $m (one time)..."; ollama pull $m }
   }
   Say "Ollama is running"

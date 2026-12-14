@@ -33,7 +33,11 @@ function preempt() {
   }
 }
 
+// Qwen3 and similar models "think out loud" first; Sentinel wants the answer only.
+const thinks = () => /qwen3|deepseek-r1|gpt-oss|magistral/i.test(config.chatModel);
+
 async function call(pathname, body, { timeoutMs = config.ollamaTimeoutMs, signal } = {}) {
+  if (body && pathname === '/api/chat' && thinks()) body = { ...body, think: false };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
   const onAbort = () => ctrl.abort(signal.reason);
@@ -116,6 +120,7 @@ export async function chatStream(messages, onToken, { signal } = {}) {
   const decoder = new TextDecoder();
   let buf = '';
   let full = '';
+  let inThink = false;
   for await (const part of res.body) {
     buf += decoder.decode(part, { stream: true });
     let nl;
@@ -125,7 +130,19 @@ export async function chatStream(messages, onToken, { signal } = {}) {
       if (!line) continue;
       const msg = JSON.parse(line);
       if (msg.error) throw new Error(`Ollama: ${msg.error}`);
-      const piece = msg.message?.content || '';
+      let piece = msg.message?.content || '';
+      // Older Ollama versions ignore think:false and send <think>...</think> first: drop it.
+      if (inThink || piece.includes('<think>')) {
+        const combined = (inThink ? '<think>' : '') + piece;
+        const end = combined.indexOf('</think>');
+        if (end === -1) {
+          inThink = true;
+          continue;
+        }
+        inThink = false;
+        piece = combined.slice(end + 8);
+      }
+      if (!full) piece = piece.replace(/^\s+/, ''); // no blank lines before the answer
       if (piece) {
         full += piece;
         onToken(piece);
@@ -140,7 +157,7 @@ export async function chatJSON(messages, { timeoutMs = 60000, signal, numCtx = c
   if (!signal) preempt();
   const res = await call('/api/chat', { model: config.chatModel, messages, stream: false, format: 'json', options: { temperature: 0, num_ctx: numCtx } }, { timeoutMs, signal });
   const json = await res.json();
-  const text = json.message?.content || '{}';
+  const text = (json.message?.content || '{}').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   try {
     return JSON.parse(text);
   } catch {
