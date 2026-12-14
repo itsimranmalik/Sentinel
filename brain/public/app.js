@@ -165,8 +165,21 @@ async function drawDiagrams(root) {
     const src = el.getAttribute('data-src'); // already unescaped by the browser
     el.removeAttribute('data-src');
     try {
-      const { svg } = await mermaid.render(`dia${++diagramCount}`, src);
+      let { svg } = await mermaid.render(`dia${++diagramCount}`, src);
+      // A long left to right chain squashes the text; draw it top to bottom instead.
+      const vb = svg.match(/viewBox="[\d.\-]+ [\d.\-]+ ([\d.]+) ([\d.]+)"/);
+      const flat = /^\s*(flowchart|graph)\s+(LR|RL)\b/m;
+      if (vb && +vb[1] / +vb[2] > 3.5 && flat.test(src)) {
+        try {
+          ({ svg } = await mermaid.render(`dia${++diagramCount}`, src.replace(flat, '$1 TD')));
+        } catch {}
+      }
       el.innerHTML = svg;
+      const s = el.querySelector('svg');
+      const w = s?.viewBox?.baseVal?.width;
+      if (s && w) s.style.cssText = `width:${Math.round(w)}px;max-width:100%;height:auto`;
+      el.title = 'Click to see full size';
+      el.addEventListener('click', () => el.classList.toggle('full'));
     } catch {
       el.insertAdjacentHTML('afterbegin', '<p class="notice">This diagram had a mistake in it, so here is its outline instead.</p>');
     }

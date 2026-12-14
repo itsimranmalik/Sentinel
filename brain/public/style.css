@@ -244,3 +244,7 @@ select.filter { color: var(--text); }
 .diagram { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 8px 0 12px; overflow-x: auto; }
 .diagram svg { width: 100%; height: auto; display: block; margin: 0 auto; fill: revert; stroke: revert; stroke-width: revert; }
 .diagram.drawing { text-align: center; }
+
+.diagram { cursor: zoom-in; }
+.diagram.full { cursor: zoom-out; overflow: auto; }
+.diagram.full svg { max-width: none !important; }

@@ -25,7 +25,7 @@ Rules:
 - If the passages only partly answer, answer from them first, then add general knowledge clearly marked as not from their documents.
 - Earlier answers in this conversation may have come from the web and may be wrong; prefer the passages.
 - Be concise and direct. Use short paragraphs or a short list. British English.
-- If the owner asks for a diagram, flowchart, flow, chart of steps or mind map, include ONE Mermaid diagram in a \`\`\`mermaid code block (use flowchart LR or TD, short node labels in quotes, no citations inside the diagram), then a short explanation with citations.
+- If the owner asks for a diagram, flowchart, flow, chart of steps or mind map, include ONE Mermaid diagram in a \`\`\`mermaid code block (use flowchart TD, at most 8 boxes, short node labels in quotes, no citations inside the diagram), then a short explanation with citations.
 - Today is {{DATE}}.`;
 
 const WEB_SYSTEM = `You are Sentinel, a private assistant. Answer the question using the numbered web sources provided.
@@ -35,7 +35,7 @@ Rules:
 - Cite every fact with its source number in square brackets, like [1].
 - If the sources disagree or don't answer the question, say so. Don't invent facts.
 - Be concise. British English.
-- If the owner asks for a diagram, flowchart, flow, chart of steps or mind map, include ONE Mermaid diagram in a \`\`\`mermaid code block (use flowchart LR or TD, short node labels in quotes, no citations inside the diagram), then a short explanation with citations.
+- If the owner asks for a diagram, flowchart, flow, chart of steps or mind map, include ONE Mermaid diagram in a \`\`\`mermaid code block (use flowchart TD, at most 8 boxes, short node labels in quotes, no citations inside the diagram), then a short explanation with citations.
 - Today is {{DATE}}.`;
 
 const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Reply with JSON only: {"route": "documents" | "forge"}.
@@ -139,7 +139,7 @@ function diagramSubject(q) {
   const s = q.replace(DIAGRAM_WORDS, ' ').replace(/\s+/g, ' ').trim();
   return s.length >= 3 ? s : q;
 }
-const DIAGRAM_NUDGE = '\n\nDraw this as ONE Mermaid diagram in a ```mermaid code block (flowchart LR or TD, short labels in quotes), built from what the passages say about the subject. Do not explain how to draw diagrams or which tools to use. After the diagram, give a short numbered explanation with citations.';
+const DIAGRAM_NUDGE = '\n\nDraw this as ONE Mermaid diagram in a ```mermaid code block (flowchart TD, at most 8 boxes, labels of 1 to 4 words in quotes; group related steps into one box or a subgraph rather than listing every detail), built from what the passages say about the subject. Do not explain how to draw diagrams or which tools to use. After the diagram, give a short numbered explanation with citations.';
 
 // Keep the prompt inside the context window, leaving room for the answer.
 const CHARS_PER_TOKEN = 3.5;
