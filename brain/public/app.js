@@ -63,12 +63,14 @@ function timeAgo(iso) {
 const bytes = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 // Minimal, safe Markdown: escape first, then add a few formats. Citations [n] become buttons.
+// ```mermaid blocks become diagrams (drawn locally by the bundled Mermaid library once the answer is complete).
 function render(md) {
   const lines = esc(md).split('\n');
   let html = '';
   let list = null;
   let para = [];
   let code = null;
+  let codeLang = '';
   const inline = (t) =>
     t
       .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -83,14 +85,19 @@ function render(md) {
     if (list) html += `</${list}>`;
     list = null;
   };
-  for (const line of lines) {
-    if (line.trim().startsWith('```')) {
+  const isItem = (l) => /^\s*([-*•]|\d+[.)])\s+/.test(l || '');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = line.trim().match(/^```\s*([\w-]*)/);
+    if (fence) {
       if (code === null) {
         flushPara();
         closeList();
         code = [];
+        codeLang = fence[1].toLowerCase();
       } else {
-        html += `<pre><code>${code.join('\n')}</code></pre>`;
+        const body = code.join('\n');
+        html += codeLang === 'mermaid' ? `<div class="diagram" data-src="${body}"><pre><code>${body}</code></pre></div>` : `<pre><code>${body}</code></pre>`;
         code = null;
       }
       continue;
@@ -100,33 +107,70 @@ function render(md) {
       continue;
     }
     const ul = line.match(/^\s*[-*•]\s+(.*)/);
-    const ol = line.match(/^\s*\d+[.)]\s+(.*)/);
+    const ol = line.match(/^\s*(\d+)[.)]\s+(.*)/);
     const h = line.match(/^#{1,4}\s+(.*)/);
     if (ul || ol) {
       flushPara();
       const kind = ul ? 'ul' : 'ol';
       if (list !== kind) {
         closeList();
-        html += `<${kind}>`;
+        const start = ol && Number(ol[1]) > 1 ? ` start="${Number(ol[1])}"` : '';
+        html += `<${kind}${start}>`;
         list = kind;
       }
-      html += `<li>${inline((ul || ol)[1])}</li>`;
+      html += `<li>${inline(ul ? ul[1] : ol[2])}</li>`;
     } else if (h) {
       flushPara();
       closeList();
       html += `<h3>${inline(h[1])}</h3>`;
     } else if (!line.trim()) {
       flushPara();
-      closeList();
+      // A blank line between list items keeps the list going (so numbering doesn't restart at 1).
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (!(list && isItem(lines[j]))) closeList();
     } else {
       closeList();
       para.push(line);
     }
   }
-  if (code !== null) html += `<pre><code>${code.join('\n')}</code></pre>`;
+  if (code !== null) html += codeLang === 'mermaid' ? `<div class="diagram drawing"><span class="thinking">DRAWING THE DIAGRAM</span></div>` : `<pre><code>${code.join('\n')}</code></pre>`;
   flushPara();
   closeList();
   return html;
+}
+
+// Draws any finished diagrams inside an element. Mermaid is loaded from Sentinel itself, never the internet.
+let mermaidReady = null;
+function loadMermaid() {
+  if (!mermaidReady)
+    mermaidReady = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/vendor/mermaid.min.js';
+      s.onload = () => {
+        window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict', fontFamily: 'inherit', themeVariables: { primaryColor: '#101925', primaryBorderColor: '#38e1ff', primaryTextColor: '#dce9f5', lineColor: '#7d93a8' } });
+        resolve(window.mermaid);
+      };
+      s.onerror = reject;
+      document.head.append(s);
+    });
+  return mermaidReady;
+}
+let diagramCount = 0;
+async function drawDiagrams(root) {
+  const blocks = root.querySelectorAll('.diagram[data-src]');
+  if (!blocks.length) return;
+  const mermaid = await loadMermaid();
+  for (const el of blocks) {
+    const src = el.getAttribute('data-src'); // already unescaped by the browser
+    el.removeAttribute('data-src');
+    try {
+      const { svg } = await mermaid.render(`dia${++diagramCount}`, src);
+      el.innerHTML = svg;
+    } catch {
+      el.insertAdjacentHTML('afterbegin', '<p class="notice">This diagram had a mistake in it, so here is its outline instead.</p>');
+    }
+  }
 }
 
 // ---------- Tabs and drawer ----------
@@ -409,6 +453,7 @@ async function send() {
       }
     }
     bubble.classList.remove('cursor');
+    drawDiagrams(bubble);
     // Show only the sources the answer actually cites; if it cites none, show them all.
     const cited = new Set([...answer.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1])));
     const shown = cited.size ? sources.filter((s) => cited.has(s.n)) : sources;
@@ -457,6 +502,7 @@ async function openConversation(id) {
       const shown = cited.size ? m.sources.filter((s) => cited.has(s.n)) : m.sources;
       const el = addMessage('assistant', m.content, shown);
       el._sources = m.sources;
+      drawDiagrams(el);
       const f = m.extra?.forge;
       if (f) el.insertAdjacentHTML('beforeend', skillCard(f.skill, { files: f.files, runStatus: f.status, outputs: f.outputs || [] }));
     }

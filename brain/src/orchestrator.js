@@ -25,6 +25,7 @@ Rules:
 - If the passages only partly answer, answer from them first, then add general knowledge clearly marked as not from their documents.
 - Earlier answers in this conversation may have come from the web and may be wrong; prefer the passages.
 - Be concise and direct. Use short paragraphs or a short list. British English.
+- If the owner asks for a diagram, flowchart, flow, chart of steps or mind map, include ONE Mermaid diagram in a \`\`\`mermaid code block (use flowchart LR or TD, short node labels in quotes, no citations inside the diagram), then a short explanation with citations.
 - Today is {{DATE}}.`;
 
 const WEB_SYSTEM = `You are Sentinel, a private assistant. Answer the question using the numbered web sources provided.
@@ -34,6 +35,7 @@ Rules:
 - Cite every fact with its source number in square brackets, like [1].
 - If the sources disagree or don't answer the question, say so. Don't invent facts.
 - Be concise. British English.
+- If the owner asks for a diagram, flowchart, flow, chart of steps or mind map, include ONE Mermaid diagram in a \`\`\`mermaid code block (use flowchart LR or TD, short node labels in quotes, no citations inside the diagram), then a short explanation with citations.
 - Today is {{DATE}}.`;
 
 const ROUTER_SYSTEM = `Classify the owner's message for a private assistant. Reply with JSON only: {"route": "documents" | "forge"}.
@@ -201,7 +203,7 @@ async function notInDocuments({ text, history }, emit, signal, { forced = false 
   if (general) emit('token', { text: general });
   const content = await streamAnswer(
     [
-      { role: 'system', content: `You are Sentinel, a private assistant. Answer from general knowledge, briefly and accurately. Say if you're unsure. British English. Today is ${today()}.` },
+      { role: 'system', content: `You are Sentinel, a private assistant. Answer from general knowledge, briefly and accurately. Say if you're unsure. British English. If asked for a diagram or flowchart, include one Mermaid diagram in a \`\`\`mermaid code block. Today is ${today()}.` },
       ...history.slice(-4).map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: text },
     ],

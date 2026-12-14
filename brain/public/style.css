@@ -239,3 +239,8 @@ dialog::backdrop { background: rgba(0,0,0,.6); backdrop-filter: blur(2px); }
 .filters .filter:first-child { flex: 1; min-width: 0; }
 select.filter { color: var(--text); }
 .ro { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; margin-left: 6px; }
+
+/* Diagrams */
+.diagram { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 8px 0 12px; overflow-x: auto; }
+.diagram svg { width: 100%; height: auto; display: block; margin: 0 auto; fill: revert; stroke: revert; stroke-width: revert; }
+.diagram.drawing { text-align: center; }
