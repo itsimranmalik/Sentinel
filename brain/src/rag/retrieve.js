@@ -10,9 +10,10 @@ const details = db.prepare(`SELECT c.id, c.page, c.idx, c.text, d.path FROM chun
 function vectorSearch(qvec, k) {
   if (vecEnabled) {
     const blob = Buffer.from(new Float32Array(qvec).buffer);
+    // Only compare passages made by the same embedding model (same length), e.g. while re-reading after a model change.
     return db
-      .prepare('SELECT id, vec_distance_cosine(embedding, ?) AS dist FROM chunks ORDER BY dist LIMIT ?')
-      .all(blob, k);
+      .prepare('SELECT id, vec_distance_cosine(embedding, ?) AS dist FROM chunks WHERE length(embedding) = ? ORDER BY dist LIMIT ?')
+      .all(blob, blob.length, k);
   }
   // Fallback: cosine distance in JavaScript.
   const q = Float32Array.from(qvec);
